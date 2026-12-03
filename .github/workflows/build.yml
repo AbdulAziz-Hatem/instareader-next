@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-build-${{ github.ref }}
@@ -54,3 +54,18 @@ jobs:
           name: InstaReader-Next-release-apks
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish Release APKs to GitHub Release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la app/build/outputs/apk/release/
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 --clobber app/build/outputs/apk/release/*.apk
+          else
+            gh release create v1.0.0 \
+              --title "InstaReader Next v1.0.0" \
+              --notes "Automated release builds for arm64-v8a, armeabi-v7a, and universal APKs." \
+              app/build/outputs/apk/release/*.apk
+          fi
