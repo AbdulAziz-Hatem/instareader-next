@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">InstaReader Next</string>
+    <string name="playback_channel_name">تشغيل الكتاب الصوتي</string>
+    <string name="playback_channel_desc">عناصر التحكم في قراءة الكتب الصوتية في الخلفية</string>
+    <string name="notif_play">تشغيل</string>
+    <string name="notif_pause">إيقاف مؤقت</string>
+    <string name="notif_previous">السابق</string>
+    <string name="notif_next">التالي</string>
+    <string name="notif_stop">إيقاف</string>
+</resources>
