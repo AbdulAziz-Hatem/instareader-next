@@ -6,7 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.lang.reflect.Modifier
+import java.net.JarURLConnection
 import java.net.URI
+import java.util.jar.JarFile
 
 class AppStringsTest {
 
@@ -46,48 +48,73 @@ class AppStringsTest {
     fun compiledClasses_stayWellUnderDexArgumentRegisterLimit() {
         val loader = AppStrings::class.java.classLoader ?: error("Missing class loader")
         val roots = loader.getResources("com/instareader/next").toList()
-        assertTrue("Expected compiled class directory on test classpath", roots.isNotEmpty())
+        assertTrue("Expected compiled classes on test classpath", roots.isNotEmpty())
 
         var inspectedClasses = 0
         var maxRegisterWords = 0
+        val seenNames = HashSet<String>()
         val offenders = mutableListOf<String>()
 
+        fun inspectClass(className: String) {
+            if (!seenNames.add(className)) return
+            val clazz = Class.forName(className, false, loader)
+            inspectedClasses++
+
+            for (ctor in clazz.declaredConstructors) {
+                val words = parameterRegisterWords(ctor.parameterTypes) + 1
+                if (words > maxRegisterWords) maxRegisterWords = words
+                if (words > MAX_SAFE_REGISTER_WORDS) {
+                    offenders += "${clazz.name}.<init> ($words register words)"
+                }
+            }
+
+            for (method in clazz.declaredMethods) {
+                val receiverSlot = if (Modifier.isStatic(method.modifiers)) 0 else 1
+                val words = parameterRegisterWords(method.parameterTypes) + receiverSlot
+                if (words > maxRegisterWords) maxRegisterWords = words
+                if (words > MAX_SAFE_REGISTER_WORDS) {
+                    offenders += "${clazz.name}.${method.name} ($words register words)"
+                }
+            }
+        }
+
         for (url in roots) {
-            if (url.protocol != "file") continue
-            val rootDir = File(URI(url.toString()))
-            val classesRoot = rootDir.parentFile?.parentFile?.parentFile ?: continue
-            if (!rootDir.isDirectory) continue
-
-            rootDir.walkTopDown()
-                .filter { it.isFile && it.extension == "class" }
-                .forEach { classFile ->
-                    val rel = classFile.relativeTo(classesRoot).path.removeSuffix(".class")
-                    val className = rel.replace(File.separatorChar, '.')
-                    val clazz = Class.forName(className, false, loader)
-                    inspectedClasses++
-
-                    for (ctor in clazz.declaredConstructors) {
-                        val words = parameterRegisterWords(ctor.parameterTypes) + 1
-                        if (words > maxRegisterWords) maxRegisterWords = words
-                        if (words > MAX_SAFE_REGISTER_WORDS) {
-                            offenders += "${clazz.name}.<init> ($words register words)"
+            when (url.protocol) {
+                "file" -> {
+                    val rootDir = File(URI(url.toString()))
+                    val classesRoot = rootDir.parentFile?.parentFile?.parentFile ?: continue
+                    if (!rootDir.isDirectory) continue
+                    rootDir.walkTopDown()
+                        .filter { it.isFile && it.extension == "class" }
+                        .forEach { classFile ->
+                            val rel = classFile.relativeTo(classesRoot).path.removeSuffix(".class")
+                            inspectClass(rel.replace(File.separatorChar, '.'))
                         }
-                    }
-
-                    for (method in clazz.declaredMethods) {
-                        val receiverSlot = if (Modifier.isStatic(method.modifiers)) 0 else 1
-                        val words = parameterRegisterWords(method.parameterTypes) + receiverSlot
-                        if (words > maxRegisterWords) maxRegisterWords = words
-                        if (words > MAX_SAFE_REGISTER_WORDS) {
-                            offenders += "${clazz.name}.${method.name} ($words register words)"
+                }
+                "jar" -> {
+                    val conn = url.openConnection() as? JarURLConnection ?: continue
+                    val jarFile = File(conn.jarFileURL.toURI())
+                    if (!jarFile.isFile) continue
+                    JarFile(jarFile).use { jar ->
+                        val entries = jar.entries()
+                        while (entries.hasMoreElements()) {
+                            val entry = entries.nextElement()
+                            val name = entry.name
+                            if (!entry.isDirectory &&
+                                name.startsWith("com/instareader/next/") &&
+                                name.endsWith(".class")
+                            ) {
+                                inspectClass(name.removeSuffix(".class").replace('/', '.'))
+                            }
                         }
                     }
                 }
+            }
         }
 
-        assertTrue("Expected >= 20 compiled classes, found $inspectedClasses", inspectedClasses >= 20)
+        assertTrue("Expected >= 40 compiled classes, found $inspectedClasses", inspectedClasses >= 40)
         assertTrue(
-            "Found methods/constructors near DEX 255-register limit (max seen $maxRegisterWords): $offenders",
+            "Found methods/constructors near DEX 255-register limit (max seen $maxRegisterWords across $inspectedClasses classes): $offenders",
             offenders.isEmpty()
         )
     }
