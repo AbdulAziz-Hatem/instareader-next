@@ -147,7 +147,7 @@ class TtsEngineManager(context: Context) {
             TextToSpeech(appContext, initListener)
         }
         cont.invokeOnCancellation {
-            runCatching { instance?.shutdown() }
+            runCatching { instance.shutdown() }
         }
     }
 

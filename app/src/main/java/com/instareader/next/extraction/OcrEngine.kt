@@ -269,7 +269,7 @@ class MultiProviderVisionOcrEngine(
                 ?.optJSONObject(0)
                 ?.optJSONObject("message")
                 ?: return ""
-            val rawContent = message.opt("content")
+            val rawContent = message.opt("content") ?: return ""
             return when (rawContent) {
                 is String -> rawContent.trim()
                 is JSONArray -> buildString {
