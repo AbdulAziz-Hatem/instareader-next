@@ -27,6 +27,7 @@ enum class SourceType {
     PPT,
     XLSX,
     XLS,
+    EPUB,
     TXT,
     URL,
     HTML,

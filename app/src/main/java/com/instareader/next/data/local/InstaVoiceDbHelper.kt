@@ -310,10 +310,14 @@ class InstaVoiceDbHelper(context: Context) : SQLiteOpenHelper(
         writableDatabase.insertWithOnConflict("voice", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    fun deleteVoicePreference(langCode: String) {
+        writableDatabase.delete("voice", "LOWER(langCode) = LOWER(?)", arrayOf(langCode.trim()))
+    }
+
     fun getVoicePreference(langCode: String): VoicePreference? {
         readableDatabase.rawQuery(
-            "SELECT langCode, ttsPackageName, voiceCode, locale FROM voice WHERE langCode = ?",
-            arrayOf(langCode)
+            "SELECT langCode, ttsPackageName, voiceCode, locale FROM voice WHERE LOWER(langCode) = LOWER(?)",
+            arrayOf(langCode.trim())
         ).use { cursor ->
             return if (cursor.moveToFirst()) cursor.toVoicePreference() else null
         }
@@ -439,13 +443,20 @@ class InstaVoiceDbHelper(context: Context) : SQLiteOpenHelper(
         return list
     }
 
-    fun voiceNoteTitleExists(audioId: Long, title: String): Boolean {
+    fun voiceNoteTitleExists(audioId: Long, title: String, excludeNoteId: Long = -1L): Boolean {
         readableDatabase.rawQuery(
-            "SELECT 1 FROM voice_notes WHERE audioId = ? AND LOWER(title) = LOWER(?) LIMIT 1",
-            arrayOf(audioId.toString(), title.trim())
+            "SELECT 1 FROM voice_notes WHERE audioId = ? AND LOWER(title) = LOWER(?) AND noteId != ? LIMIT 1",
+            arrayOf(audioId.toString(), title.trim(), excludeNoteId.toString())
         ).use { cursor ->
             return cursor.moveToFirst()
         }
+    }
+
+    fun renameVoiceNote(noteId: Long, newTitle: String) {
+        val cv = ContentValues().apply {
+            put("title", newTitle.trim())
+        }
+        writableDatabase.update("voice_notes", cv, "noteId = ?", arrayOf(noteId.toString()))
     }
 
     fun deleteVoiceNote(noteId: Long) {

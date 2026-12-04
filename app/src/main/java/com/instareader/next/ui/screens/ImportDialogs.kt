@@ -5,15 +5,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -22,7 +19,6 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -47,6 +46,7 @@ import androidx.core.content.ContextCompat
 import com.instareader.next.extraction.QueuedPhotoItem
 import com.instareader.next.ui.InstaReaderViewModel
 import com.instareader.next.ui.components.AccessibleButton
+import com.instareader.next.ui.components.AccessibleCheckboxRow
 import com.instareader.next.ui.strings.LocalAppStrings
 
 /**
@@ -112,9 +112,10 @@ fun RootImportDialogsHost(
 
     pendingRange?.let { range ->
         PdfRangeDialog(
+            initialTitle = range.displayName,
             totalPages = range.totalPages,
-            onConfirm = { from, to, includePageNum ->
-                viewModel.startPdfExtraction(from, to, includePageNum)
+            onConfirm = { from, to, includePageNum, title ->
+                viewModel.startPdfExtraction(from, to, includePageNum, title)
             },
             onDismiss = { viewModel.dismissPdfRange() }
         )
@@ -151,6 +152,29 @@ fun RootImportDialogsHost(
             }
         )
     }
+
+    val ocrError by viewModel.ocrErrorNotice.collectAsState()
+    ocrError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissOcrErrorNotice() },
+            title = { Text(s.ocrSettings) },
+            text = {
+                Text(
+                    text = msg,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.dismissOcrErrorNotice()
+                    onOpenOcrSettings()
+                }) { Text(s.configureOcrNow) }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissOcrErrorNotice() }) { Text(s.close) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -167,11 +191,16 @@ private fun PdfPasswordDialog(
         text = {
             Column {
                 if (wrongPassword) {
-                    Text(s.wrongPassword, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = s.wrongPassword,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
+                    label = { Text(s.passwordFieldLabel) },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -189,14 +218,16 @@ private fun PdfPasswordDialog(
 
 @Composable
 private fun PdfRangeDialog(
+    initialTitle: String,
     totalPages: Int,
-    onConfirm: (Int, Int, Boolean) -> Unit,
+    onConfirm: (Int, Int, Boolean, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
+    var bookTitle by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
     var fromText by rememberSaveable { mutableStateOf("1") }
     var toText by rememberSaveable { mutableStateOf(totalPages.toString()) }
-    var includePageNum by rememberSaveable { mutableStateOf(false) }
+    var includePageNum by rememberSaveable { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -206,8 +237,15 @@ private fun PdfRangeDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(s.totalPagesLabel(totalPages))
                 OutlinedTextField(
+                    value = bookTitle,
+                    onValueChange = { bookTitle = it },
+                    label = { Text(s.bookTitleLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = fromText,
-                    onValueChange = { fromText = it.filter(Char::isDigit) },
+                    onValueChange = { fromText = it.filter(Char::isDigit); errorMsg = null },
                     label = { Text(s.fromPage) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -215,24 +253,23 @@ private fun PdfRangeDialog(
                 )
                 OutlinedTextField(
                     value = toText,
-                    onValueChange = { toText = it.filter(Char::isDigit) },
+                    onValueChange = { toText = it.filter(Char::isDigit); errorMsg = null },
                     label = { Text(s.toPage) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { includePageNum = !includePageNum }
-                ) {
-                    Checkbox(checked = includePageNum, onCheckedChange = { includePageNum = it })
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(s.includePageNumber)
-                }
+                AccessibleCheckboxRow(
+                    title = s.includePageNumber,
+                    checked = includePageNum,
+                    onCheckedChange = { includePageNum = it }
+                )
                 errorMsg?.let { msg ->
-                    Text(msg, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             }
         },
@@ -243,7 +280,7 @@ private fun PdfRangeDialog(
                 if (f == null || t == null || f < 1 || t > totalPages || f > t) {
                     errorMsg = s.invalidPageRange
                 } else {
-                    onConfirm(f, t, includePageNum)
+                    onConfirm(f, t, includePageNum, bookTitle)
                 }
             }) { Text(s.ok) }
         },

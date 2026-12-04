@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.core.content.ContextCompat
 import com.instareader.next.data.local.AudiobookRepository
@@ -66,6 +67,7 @@ object AudiobookExporter {
         toPage: Int,
         format: ExportFormat,
         saveToDownloads: Boolean,
+        includePageNumber: Boolean = true,
         ttsManager: TtsEngineManager? = null,
         voicePreference: VoicePreference? = null,
         speechRate: Float = 1.0f,
@@ -91,21 +93,21 @@ object AudiobookExporter {
             ExportFormat.ZIP -> ZipArchiveHandler.exportAudiobookZip(repository, audiobook, stagingFile)
             ExportFormat.TEXT -> runCatching {
                 val combined = filteredPages.joinToString("\n\n") { page ->
-                    "--- ${page.pageNumber} ---\n${page.text}"
+                    if (includePageNumber) "--- ${page.pageNumber} ---\n${page.text}" else page.text
                 }
                 stagingFile.writeText(combined, Charsets.UTF_8)
                 stagingFile
             }
             ExportFormat.DOCX -> runCatching {
-                writeDocx(filteredPages, stagingFile)
+                writeDocx(audiobook.languageCode, filteredPages, stagingFile, includePageNumber)
                 stagingFile
             }
             ExportFormat.EPUB -> runCatching {
-                writeEpub(audiobook.name, audiobook.languageCode, filteredPages, stagingFile)
+                writeEpub(audiobook.name, audiobook.languageCode, filteredPages, stagingFile, includePageNumber)
                 stagingFile
             }
             ExportFormat.PDF -> runCatching {
-                writePdf(filteredPages, stagingFile)
+                writePdf(audiobook.languageCode, filteredPages, stagingFile, includePageNumber)
                 stagingFile
             }
             ExportFormat.AUDIO -> exportAudio(
@@ -115,6 +117,7 @@ object AudiobookExporter {
                 speechRate = speechRate,
                 pitch = pitch,
                 pages = filteredPages,
+                includePageNumber = includePageNumber,
                 destFile = stagingFile,
                 onProgress = onProgress
             )
@@ -203,13 +206,27 @@ object AudiobookExporter {
         )
     }
 
-    internal fun writeDocx(pages: List<BookPage>, outFile: File) {
+    internal fun writeDocx(
+        langCode: String,
+        pages: List<BookPage>,
+        outFile: File,
+        includePageNumber: Boolean = true
+    ) {
+        val isRtl = isRtlLanguage(langCode)
+        val pPr = if (isRtl) "<w:pPr><w:bidi/></w:pPr>" else ""
+        val rtlRunProp = if (isRtl) "<w:rtl/>" else ""
         val bodyParagraphs = StringBuilder()
         pages.forEach { page ->
+            if (includePageNumber) {
+                val marker = if (isRtl) "صفحة ${page.pageNumber}" else "Page ${page.pageNumber}"
+                bodyParagraphs.append(
+                    "<w:p>$pPr<w:r><w:rPr>$rtlRunProp<w:b/><w:sz w:val=\"26\"/></w:rPr><w:t xml:space=\"preserve\">${escapeXml(marker)}</w:t></w:r></w:p>"
+                )
+            }
             val lines = page.text.replace("\r\n", "\n").split('\n')
             lines.forEach { line ->
                 val escaped = escapeXml(line)
-                bodyParagraphs.append("<w:p><w:r><w:rPr><w:sz w:val=\"28\"/></w:rPr><w:t xml:space=\"preserve\">")
+                bodyParagraphs.append("<w:p>$pPr<w:r><w:rPr>$rtlRunProp<w:sz w:val=\"28\"/></w:rPr><w:t xml:space=\"preserve\">")
                 bodyParagraphs.append(escaped)
                 bodyParagraphs.append("</w:t></w:r></w:p>")
             }
@@ -243,11 +260,17 @@ object AudiobookExporter {
         }
     }
 
-    internal fun writeEpub(title: String, langCode: String, pages: List<BookPage>, outFile: File) {
+    internal fun writeEpub(
+        title: String,
+        langCode: String,
+        pages: List<BookPage>,
+        outFile: File,
+        includePageNumber: Boolean = true
+    ) {
         val bookUid = UUID.randomUUID().toString()
         val safeTitle = escapeXml(title)
         val safeLang = escapeXml(langCode.ifBlank { "en" })
-        val isRtl = safeLang.startsWith("ar") || safeLang.startsWith("fa") || safeLang.startsWith("ur")
+        val isRtl = isRtlLanguage(safeLang)
         val dirAttr = if (isRtl) " dir=\"rtl\"" else ""
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
@@ -290,13 +313,13 @@ object AudiobookExporter {
                 val paragraphsHtml = page.text.replace("\r\n", "\n")
                     .split('\n')
                     .joinToString("\n") { "<p>${escapeXml(it)}</p>" }
+                val pageHeaderHtml = if (includePageNumber) "  <h2>${page.pageNumber}</h2>\n" else ""
                 val xhtml = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="$safeLang"$dirAttr>
 <head><title>$safeTitle - ${page.pageNumber}</title></head>
 <body>
-  <h2>${page.pageNumber}</h2>
-  $paragraphsHtml
+$pageHeaderHtml  $paragraphsHtml
 </body>
 </html>"""
                 putTextEntry(zos, "OEBPS/$fileName", xhtml)
@@ -328,12 +351,21 @@ $navPoints  </navMap>
         }
     }
 
-    private fun writePdf(pages: List<BookPage>, outFile: File) {
+    private fun writePdf(
+        langCode: String,
+        pages: List<BookPage>,
+        outFile: File,
+        includePageNumber: Boolean
+    ) {
         val pageWidth = 595
         val pageHeight = 842
         val margin = 44
         val contentWidth = pageWidth - margin * 2
         val contentHeight = pageHeight - margin * 2
+        val isRtl = isRtlLanguage(langCode)
+        // ALIGN_NORMAL follows TextDirectionHeuristics (right-aligned for RTL, left-aligned for LTR)
+        val dirHeuristic = if (isRtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR
+        val alignment = Layout.Alignment.ALIGN_NORMAL
 
         val paint = TextPaint().apply {
             color = Color.BLACK
@@ -345,10 +377,17 @@ $navPoints  </navMap>
         try {
             var outPageNum = 1
             for (bookPage in pages) {
-                val text = bookPage.text.ifBlank { " " }
+                val rawBody = bookPage.text.ifBlank { " " }
+                val text = if (includePageNumber) {
+                    val header = if (isRtl) "صفحة ${bookPage.pageNumber}" else "Page ${bookPage.pageNumber}"
+                    "$header\n\n$rawBody"
+                } else {
+                    rawBody
+                }
                 val layout = StaticLayout.Builder
                     .obtain(text, 0, text.length, paint, contentWidth)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setAlignment(alignment)
+                    .setTextDirection(dirHeuristic)
                     .setLineSpacing(4f, 1.15f)
                     .build()
 
@@ -373,7 +412,8 @@ $navPoints  </navMap>
                     val chunkText = text.substring(startOffset, endOffset)
                     val chunkLayout = StaticLayout.Builder
                         .obtain(chunkText, 0, chunkText.length, paint, contentWidth)
-                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setAlignment(alignment)
+                        .setTextDirection(dirHeuristic)
                         .setLineSpacing(4f, 1.15f)
                         .build()
                     chunkLayout.draw(canvas)
@@ -398,6 +438,7 @@ $navPoints  </navMap>
         speechRate: Float,
         pitch: Float,
         pages: List<BookPage>,
+        includePageNumber: Boolean,
         destFile: File,
         onProgress: (Int, Int) -> Unit
     ): Result<File> {
@@ -406,13 +447,20 @@ $navPoints  </navMap>
         }
         val tempWavFiles = mutableListOf<File>()
         val parentDir = destFile.parentFile ?: File(".")
+        val isRtl = isRtlLanguage(audiobook.languageCode)
         return try {
             val bookLocale = Locale.forLanguageTag(audiobook.languageCode.ifBlank { "en" })
             pages.forEachIndexed { idx, page ->
                 coroutineContext.ensureActive()
                 onProgress(idx + 1, pages.size)
-                val clean = page.text.trim()
-                if (clean.isEmpty()) return@forEachIndexed
+                val body = page.text.trim()
+                if (body.isEmpty()) return@forEachIndexed
+                val clean = if (includePageNumber) {
+                    val prefix = if (isRtl) "صفحة ${page.pageNumber}" else "Page ${page.pageNumber}"
+                    "$prefix.\n$body"
+                } else {
+                    body
+                }
                 val chunks = TextSplitter.chunkSpeechText(clean, maxChars = 3200, locale = bookLocale)
                 chunks.forEachIndexed { cIdx, chunk ->
                     coroutineContext.ensureActive()
@@ -578,6 +626,11 @@ $navPoints  </navMap>
                 else -> append(ch)
             }
         }
+    }
+
+    private fun isRtlLanguage(langCode: String): Boolean {
+        val base = langCode.substringBefore('-').substringBefore('_').lowercase()
+        return base == "ar" || base == "fa" || base == "ur" || base == "he" || base == "iw"
     }
 
     private fun ExportFormat.extension(): String = when (this) {

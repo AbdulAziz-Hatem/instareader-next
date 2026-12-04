@@ -103,6 +103,11 @@ object LanguageHelper {
         return TranslateLanguage.fromLanguageTag(base)
     }
 
+    fun isRtlLanguage(langCode: String): Boolean {
+        val base = langCode.trim().substringBefore('-').substringBefore('_').lowercase()
+        return base == "ar" || base == "fa" || base == "ur" || base == "he" || base == "iw"
+    }
+
     fun displayName(code: String, isArabicUi: Boolean): String {
         val normalizedUnderscore = code.replace('_', '-')
         val exact = supportedLanguages.firstOrNull { it.code.equals(normalizedUnderscore, ignoreCase = true) }

@@ -210,9 +210,23 @@ class AudiobookRepository(
         dbHelper.getVoiceNotes(audioId)
     }
 
-    suspend fun voiceNoteTitleExists(audioId: Long, title: String): Boolean = withContext(Dispatchers.IO) {
-        dbHelper.voiceNoteTitleExists(audioId, title)
-    }
+    suspend fun voiceNoteTitleExists(audioId: Long, title: String, excludeNoteId: Long = -1L): Boolean =
+        withContext(Dispatchers.IO) {
+            dbHelper.voiceNoteTitleExists(audioId, title, excludeNoteId)
+        }
+
+    suspend fun renameVoiceNote(audioId: Long, noteId: Long, newTitle: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val clean = newTitle.trim()
+            if (clean.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Name cannot be empty"))
+            }
+            if (dbHelper.voiceNoteTitleExists(audioId, clean, excludeNoteId = noteId)) {
+                return@withContext Result.failure(IllegalStateException("Voice note name already exists"))
+            }
+            dbHelper.renameVoiceNote(noteId, clean)
+            Result.success(clean)
+        }
 
     suspend fun addVoiceNote(note: VoiceNote): VoiceNote = withContext(Dispatchers.IO) {
         val id = dbHelper.addVoiceNote(note)
@@ -228,12 +242,31 @@ class AudiobookRepository(
         dbHelper.getVoicePreference(langCode)
     }
 
+    /**
+     * Resolves per-language voice settings using exact tag match first (`ar-EG` / `zh-TW`),
+     * then normalized base language (`ar` / `zh`), returning `null` to fall back to system default.
+     */
+    suspend fun getVoicePreferenceResolved(langCode: String): VoicePreference? = withContext(Dispatchers.IO) {
+        val normalized = langCode.trim().replace('_', '-')
+        if (normalized.isEmpty()) return@withContext null
+        dbHelper.getVoicePreference(normalized)?.let { return@withContext it }
+        val base = normalized.substringBefore('-')
+        if (!base.equals(normalized, ignoreCase = true) && base.isNotEmpty()) {
+            dbHelper.getVoicePreference(base)?.let { return@withContext it }
+        }
+        null
+    }
+
     suspend fun getAllVoicePreferences(): List<VoicePreference> = withContext(Dispatchers.IO) {
         dbHelper.getAllVoicePreferences()
     }
 
     suspend fun saveVoicePreference(pref: VoicePreference) = withContext(Dispatchers.IO) {
         dbHelper.saveVoicePreference(pref)
+    }
+
+    suspend fun deleteVoicePreference(langCode: String) = withContext(Dispatchers.IO) {
+        dbHelper.deleteVoicePreference(langCode)
     }
 
     fun getBookVoiceNotesDir(dirPath: String): File =

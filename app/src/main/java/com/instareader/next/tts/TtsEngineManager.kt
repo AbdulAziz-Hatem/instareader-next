@@ -1,6 +1,8 @@
 package com.instareader.next.tts
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.os.Build
 import android.speech.tts.TextToSpeech
@@ -20,14 +22,26 @@ import kotlin.coroutines.resume
 
 data class TtsEngineInfo(
     val packageName: String,
-    val label: String
+    val label: String,
+    val isSystemDefault: Boolean = false
 )
+
+enum class TtsVoiceCategory {
+    INSTALLED_OFFLINE,
+    NETWORK,
+    NOT_INSTALLED
+}
 
 data class TtsVoiceInfo(
     val name: String,
     val localeTag: String,
     val displayLabel: String,
-    val requiresNetwork: Boolean
+    val voiceCodeHint: String,
+    val qualityLabel: String,
+    val isInstalled: Boolean,
+    val requiresNetwork: Boolean,
+    val isExactLocaleMatch: Boolean,
+    val category: TtsVoiceCategory
 )
 
 enum class TtsLanguageStatus {
@@ -38,11 +52,9 @@ enum class TtsLanguageStatus {
 }
 
 /**
- * Manages Android `TextToSpeech` lifecycle, engine discovery (Google TTS, eSpeak, Auto TTS,
- * Vocalizer, etc.), per-language voice selection, availability diagnostics, and utterance callbacks.
- *
- * Uses a dedicated `exportTts` instance for `synthesizeToFile` so interactive playback `stop()` calls
- * cannot cancel or wedge ongoing audio file synthesis.
+ * Manages Android `TextToSpeech` lifecycle, resilient engine discovery (with `PackageManager`
+ * fallback when default engine init fails), categorized per-language voices, availability checks,
+ * and separated playback vs audio-export synthesis channels.
  */
 class TtsEngineManager(context: Context) {
 
@@ -54,6 +66,8 @@ class TtsEngineManager(context: Context) {
     private var tts: TextToSpeech? = null
     @Volatile
     private var activeEnginePackage: String? = null
+    @Volatile
+    private var cachedDefaultEnginePkg: String? = null
 
     @Volatile
     private var exportTts: TextToSpeech? = null
@@ -88,6 +102,9 @@ class TtsEngineManager(context: Context) {
                 } ?: (null to null)
                 tts = created
                 activeEnginePackage = resolvedPkg
+                if (targetPkg == null && resolvedPkg != null) {
+                    cachedDefaultEnginePkg = resolvedPkg
+                }
                 created
             }
         }
@@ -134,36 +151,70 @@ class TtsEngineManager(context: Context) {
         }
     }
 
-    suspend fun listInstalledEngines(): List<TtsEngineInfo> = withContext(Dispatchers.Main) {
-        val instance = ensureInitialized() ?: return@withContext emptyList()
-        instance.engines.map { engine ->
-            TtsEngineInfo(
-                packageName = engine.name,
-                label = friendlyEngineName(engine.name, engine.label)
+    /**
+     * Discovers installed TTS engines via active `TextToSpeech.engines`, falling back to
+     * `PackageManager` queries when the system default engine fails initialization so the user can
+     * still switch to a healthy engine.
+     */
+    suspend fun listInstalledEngines(): List<TtsEngineInfo> {
+        val defaultPkgFromTts: String?
+        val fromTts: List<TtsEngineInfo> = withContext(Dispatchers.Main) {
+            val instance = ensureInitialized()
+            defaultPkgFromTts = runCatching { instance?.defaultEngine }.getOrNull() ?: cachedDefaultEnginePkg
+            if (instance != null) {
+                runCatching { instance.engines }.getOrNull().orEmpty().map { engine ->
+                    TtsEngineInfo(
+                        packageName = engine.name,
+                        label = friendlyEngineName(engine.name, engine.label),
+                        isSystemDefault = engine.name == defaultPkgFromTts
+                    )
+                }
+            } else {
+                emptyList()
+            }
+        }
+        if (fromTts.isNotEmpty()) {
+            return fromTts.sortedWith(
+                compareByDescending<TtsEngineInfo> { it.isSystemDefault }.thenBy { it.label }
             )
-        }.sortedBy { it.label }
+        }
+        return queryEnginesViaPackageManager(defaultPkgFromTts)
     }
+
+    @Suppress("DEPRECATION")
+    private suspend fun queryEnginesViaPackageManager(defaultPkg: String?): List<TtsEngineInfo> =
+        withContext(Dispatchers.IO) {
+            val pm = appContext.packageManager
+            val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+            } else {
+                pm.queryIntentServices(intent, 0)
+            }
+            resolved.mapNotNull { info ->
+                val pkg = info.serviceInfo?.packageName ?: return@mapNotNull null
+                val appLabel = runCatching {
+                    info.loadLabel(pm).toString()
+                }.getOrDefault(pkg)
+                TtsEngineInfo(
+                    packageName = pkg,
+                    label = friendlyEngineName(pkg, appLabel),
+                    isSystemDefault = pkg == defaultPkg
+                )
+            }.distinctBy { it.packageName }
+                .sortedBy { it.label }
+        }
 
     suspend fun listVoicesForLanguage(
         enginePackage: String,
         languageCode: String
     ): List<TtsVoiceInfo> = withContext(Dispatchers.Main) {
+        if (enginePackage == AUTO_TTS_PACKAGE) return@withContext emptyList()
         val instance = ensureInitialized(enginePackage) ?: return@withContext emptyList()
-        val normLang = languageCode.substringBefore('-').substringBefore('_').lowercase()
+        val targetTag = languageCode.trim().replace('_', '-').lowercase()
+        val normLang = targetTag.substringBefore('-')
         val voices: Set<Voice> = runCatching { instance.voices }.getOrNull().orEmpty()
-        voices.filter { v ->
-            v.locale.language.equals(normLang, ignoreCase = true)
-        }.sortedWith(compareBy<Voice> { it.isNetworkConnectionRequired }.thenBy { it.name })
-            .mapIndexed { index, v ->
-                val netSuffix = if (v.isNetworkConnectionRequired) " (Net)" else ""
-                val country = v.locale.displayCountry.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
-                TtsVoiceInfo(
-                    name = v.name,
-                    localeTag = v.locale.toLanguageTag(),
-                    displayLabel = "${v.locale.displayLanguage}$country #${index + 1}$netSuffix",
-                    requiresNetwork = v.isNetworkConnectionRequired
-                )
-            }
+        classifyAndSortVoices(voices, targetTag, normLang)
     }
 
     suspend fun checkLanguageAvailability(
@@ -194,11 +245,7 @@ class TtsEngineManager(context: Context) {
         rate: Float,
         pitch: Float
     ): Boolean {
-        val sampleText = if (languageCode.startsWith("ar", ignoreCase = true)) {
-            "مرحباً، هذا اختبار لصوت القراءة في تطبيق إنستا ريدر نكست."
-        } else {
-            "Hello, this is a sample voice preview in InstaReader Next."
-        }
+        val sampleText = sampleTextForLanguage(languageCode)
         return speak(
             text = sampleText,
             languageCode = languageCode,
@@ -376,17 +423,105 @@ class TtsEngineManager(context: Context) {
         })
     }
 
-    private fun friendlyEngineName(pkg: String, defaultLabel: String): String = when (pkg) {
-        AUTO_TTS_PACKAGE -> "Auto TTS"
-        "com.google.android.tts" -> "Google TTS"
-        "com.redzoc.ramees.tts.espeak" -> "eSpeak TTS"
-        "es.codefactory.vocalizertts" -> "Vocalizer TTS"
-        else -> defaultLabel.ifBlank { pkg }
-    }
-
     companion object {
         const val AUTO_TTS_PACKAGE = "com.vnspeak.autotts"
         private const val TTS_INIT_TIMEOUT_MS = 10_000L
         private const val EXPORT_CHUNK_TIMEOUT_MS = 90_000L
+
+        internal fun friendlyEngineName(pkg: String, defaultLabel: String): String = when (pkg) {
+            AUTO_TTS_PACKAGE -> "Auto TTS"
+            "com.google.android.tts" -> "Google TTS"
+            "com.redzoc.ramees.tts.espeak", "com.reecedunn.espeak" -> "eSpeak NG TTS"
+            "es.codefactory.vocalizertts", "es.codefactory.vocalizerex", "es.codefactory.eloquencetts" -> "Vocalizer / Eloquence TTS"
+            "com.samsung.SMT" -> "Samsung TTS"
+            "com.github.olga_yakovleva.rhvoice.android" -> "RHVoice"
+            "com.acapelagroup.android.tts" -> "Acapela TTS"
+            else -> defaultLabel.ifBlank { pkg }
+        }
+
+        internal fun sampleTextForLanguage(languageCode: String): String {
+            val base = languageCode.trim().substringBefore('-').substringBefore('_').lowercase()
+            return when (base) {
+                "ar" -> "مرحباً، هذا اختبار لصوت القراءة في تطبيق إنستا ريدر نكست."
+                "fa" -> "سلام، این یک آزمایش صدای خواندن در برنامه اینستا ریدر نکست است."
+                "ur" -> "سلام، یہ انسٹا ریڈر نیکسٹ میں پڑھنے کی آواز کا نمونہ ہے۔"
+                "fr" -> "Bonjour, ceci est un exemple de voix pour la lecture dans InstaReader Next."
+                "es" -> "Hola, esta es una muestra de voz para leer en InstaReader Next."
+                "de" -> "Hallo, dies ist eine Stimmprobe für das Vorlesen in InstaReader Next."
+                "it" -> "Ciao, questo è un esempio di voce per la lettura in InstaReader Next."
+                "pt" -> "Olá, esta é uma amostra de voz para leitura no InstaReader Next."
+                "tr" -> "Merhaba, bu InstaReader Next uygulamasında bir okuma sesi örneğidir."
+                "ru" -> "Здравствуйте, это образец голоса для чтения в приложении InstaReader Next."
+                "hi" -> "नमस्ते, यह इंस्टा रीडर नेक्स्ट में पढ़ने की आवाज़ का एक नमूना है।"
+                "id" -> "Halo, ini adalah contoh suara membaca di InstaReader Next."
+                "ja" -> "こんにちは。これはInstaReader Nextの読み上げ音声のサンプルです。"
+                "ko" -> "안녕하세요. 이것은 InstaReader Next의 읽기 음성 샘플입니다."
+                "zh" -> "你好，这是 InstaReader Next 的朗读语音示例。"
+                "nl" -> "Hallo, dit is een stemvoorbeeld voor voorlezen in InstaReader Next."
+                "pl" -> "Cześć, to jest próbka głosu do czytania w aplikacji InstaReader Next."
+                "uk" -> "Вітаю, це зразок голосу для читання в застосунку InstaReader Next."
+                "ta" -> "வணக்கம், இது InstaReader Next செயலியின் வாசிப்புக் குரல் மாதிரி."
+                "bn" -> "নমস্কার, এটি ইনস্টারিডার নেক্সটে পড়ার কণ্ঠের একটি নমুনা।"
+                else -> "Hello, this is a sample voice preview in InstaReader Next."
+            }
+        }
+
+        private fun classifyAndSortVoices(
+            voices: Set<Voice>,
+            targetTag: String,
+            normLang: String
+        ): List<TtsVoiceInfo> {
+            return voices.filter { v ->
+                v.locale.language.equals(normLang, ignoreCase = true)
+            }.map { v ->
+                val vTag = v.locale.toLanguageTag().lowercase()
+                val exactMatch = targetTag.contains('-') && vTag == targetTag
+                val isNotInstalled = v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+                val category = when {
+                    isNotInstalled -> TtsVoiceCategory.NOT_INSTALLED
+                    v.isNetworkConnectionRequired -> TtsVoiceCategory.NETWORK
+                    else -> TtsVoiceCategory.INSTALLED_OFFLINE
+                }
+                val shortCode = simplifyVoiceCode(v.name)
+                val country = v.locale.displayCountry.takeIf { it.isNotBlank() }
+                val dialectLabel = if (country != null) {
+                    "${v.locale.displayLanguage} ($country)"
+                } else {
+                    v.locale.displayLanguage
+                }
+                val quality = qualityLabelForScore(v.quality)
+                TtsVoiceInfo(
+                    name = v.name,
+                    localeTag = v.locale.toLanguageTag(),
+                    displayLabel = "$dialectLabel · $shortCode",
+                    voiceCodeHint = shortCode,
+                    qualityLabel = quality,
+                    isInstalled = !isNotInstalled,
+                    requiresNetwork = v.isNetworkConnectionRequired,
+                    isExactLocaleMatch = exactMatch,
+                    category = category
+                )
+            }.sortedWith(
+                compareBy<TtsVoiceInfo> { it.category.ordinal }
+                    .thenByDescending { it.isExactLocaleMatch }
+                    .thenBy { it.displayLabel.lowercase() }
+            )
+        }
+
+        internal fun simplifyVoiceCode(rawName: String): String {
+            val clean = rawName
+                .removeSuffix("-local")
+                .removeSuffix("-network")
+                .substringAfterLast('.')
+                .trim()
+            return clean.ifEmpty { rawName }
+        }
+
+        private fun qualityLabelForScore(quality: Int): String = when {
+            quality >= Voice.QUALITY_VERY_HIGH -> "HQ+"
+            quality >= Voice.QUALITY_HIGH -> "HQ"
+            quality >= Voice.QUALITY_NORMAL -> "Std"
+            else -> "Lite"
+        }
     }
 }

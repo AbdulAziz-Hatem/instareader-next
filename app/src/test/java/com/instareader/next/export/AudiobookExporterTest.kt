@@ -17,10 +17,10 @@ class AudiobookExporterTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun writeDocx_writesEscapedLinesWithoutDuplicatingWholeText() {
+    fun writeDocx_writesEscapedLinesAndOptionalArabicRtlWithPageNumbers() {
         val out = File(tempFolder.root, "book.docx")
         val pages = listOf(BookPage(1, "Line A & B\nLine <C>"))
-        AudiobookExporter.writeDocx(pages, out)
+        AudiobookExporter.writeDocx("en", pages, out, includePageNumber = false)
         assertTrue(out.exists())
 
         ZipFile(out).use { zip ->
@@ -29,16 +29,28 @@ class AudiobookExporterTest {
                 .readText()
             assertTrue(docXml.contains("Line A &amp; B"))
             assertTrue(docXml.contains("Line &lt;C&gt;"))
-            // Ensure first line wasn't concatenated with second inside one run
             assertFalse(docXml.contains("Line A &amp; B\nLine &lt;C&gt;"))
+            assertFalse(docXml.contains("Page 1"))
+            assertFalse(docXml.contains("<w:bidi/>"))
+        }
+
+        val rtlOut = File(tempFolder.root, "book_ar.docx")
+        AudiobookExporter.writeDocx("ar", listOf(BookPage(2, "سطر عربي")), rtlOut, includePageNumber = true)
+        ZipFile(rtlOut).use { zip ->
+            val docXml = zip.getInputStream(zip.getEntry("word/document.xml"))
+                .bufferedReader()
+                .readText()
+            assertTrue(docXml.contains("<w:bidi/>"))
+            assertTrue(docXml.contains("<w:rtl/>"))
+            assertTrue(docXml.contains("صفحة 2"))
         }
     }
 
     @Test
-    fun writeEpub_putsStoredMimetypeFirstAndRtlForArabic() {
+    fun writeEpub_putsStoredMimetypeFirstRespectsPageNumAndRtlForArabic() {
         val out = File(tempFolder.root, "arabic.epub")
         val pages = listOf(BookPage(1, "نص عربي تجريبي"))
-        AudiobookExporter.writeEpub("كتاب تجريبي", "ar", pages, out)
+        AudiobookExporter.writeEpub("كتاب تجريبي", "ar", pages, out, includePageNumber = false)
         assertTrue(out.exists())
 
         ZipFile(out).use { zip ->
@@ -50,6 +62,7 @@ class AudiobookExporterTest {
                 .readText()
             assertTrue(pageXhtml.contains("dir=\"rtl\""))
             assertTrue(pageXhtml.contains("نص عربي تجريبي"))
+            assertFalse(pageXhtml.contains("<h2>1</h2>"))
         }
     }
 
@@ -90,7 +103,6 @@ class AudiobookExporterTest {
         "WAVE".toByteArray(Charsets.US_ASCII).copyInto(buf, 8)
         "fmt ".toByteArray(Charsets.US_ASCII).copyInto(buf, 12)
         putLeInt(buf, 16, fmtChunkSize)
-        // PCM=1, Mono=1, 22050Hz, ByteRate=44100, BlockAlign=2, 16-bit
         buf[20] = 1; buf[22] = 1
         putLeInt(buf, 24, 22050)
         putLeInt(buf, 28, 44100)

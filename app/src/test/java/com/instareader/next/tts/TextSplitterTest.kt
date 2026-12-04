@@ -67,4 +67,11 @@ class TextSplitterTest {
             units.last().endWordIndex
         )
     }
+
+    @Test
+    fun sliceFromWordOffset_resumesCleanlyAfterPausedSeek() {
+        val text = "One two three four five."
+        assertEquals("three four five.", TextSplitter.sliceFromWordOffset(text, 2))
+        assertEquals(text, TextSplitter.sliceFromWordOffset(text, 0))
+    }
 }

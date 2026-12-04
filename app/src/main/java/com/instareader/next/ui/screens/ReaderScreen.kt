@@ -1,9 +1,12 @@
 package com.instareader.next.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,22 +17,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -49,10 +53,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,22 +67,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.instareader.next.data.model.ReadingNavMode
 import com.instareader.next.tts.LanguageHelper
 import com.instareader.next.tts.ReaderPlaybackController
+import com.instareader.next.tts.TextSplitter
 import com.instareader.next.ui.InstaReaderViewModel
 import com.instareader.next.ui.components.AccessibleButton
 import com.instareader.next.ui.components.AccessibleSectionHeader
+import com.instareader.next.ui.components.DropdownChoice
+import com.instareader.next.ui.components.SearchableChoiceDialog
 import com.instareader.next.ui.strings.LocalAppStrings
+import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class ActiveToolDialog {
@@ -93,7 +107,7 @@ enum class ActiveToolDialog {
     DOWNLOAD
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     viewModel: InstaReaderViewModel,
@@ -111,6 +125,8 @@ fun ReaderScreen(
     var showReaderSettingsSheet by remember { mutableStateOf(false) }
     var showGoToPageDialog by remember { mutableStateOf(false) }
     var showBookLangDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showCancelProcessingConfirm by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf(ActiveToolDialog.NONE) }
     var pendingPartialTool by remember { mutableStateOf<ActiveToolDialog?>(null) }
 
@@ -118,6 +134,11 @@ fun ReaderScreen(
     val currentPageObj = state.pages.firstOrNull { it.pageNumber == state.currentPageNumber }
     val pageText = currentPageObj?.text.orEmpty()
     val totalPages = state.pages.size.coerceAtLeast(1)
+    val bookLayoutDir = if (LanguageHelper.isRtlLanguage(book?.languageCode ?: prefs.appLanguage)) {
+        LayoutDirection.Rtl
+    } else {
+        LayoutDirection.Ltr
+    }
 
     BackHandler {
         if (!prefs.readOnScreenTurnedOff && state.isPlaying) {
@@ -162,6 +183,12 @@ fun ReaderScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        viewModel.addCurrentBookmark()
+                        viewModel.showToast(s.bookmarkSaved)
+                    }) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = s.quickBookmarkAction)
+                    }
                     IconButton(onClick = { showToolsSheet = true }) {
                         Icon(Icons.Default.Build, contentDescription = s.tools)
                     }
@@ -178,24 +205,34 @@ fun ReaderScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            if (processing.isActive && (processing.bookId == book?.id || processing.isTranslating)) {
+            if (processing.isActive && (processing.bookId == book?.id || processing.isTranslating || processing.isExportingAudio)) {
                 val statusLabel = when {
                     processing.isExportingAudio -> s.exportingAudioProgress(processing.currentPage, processing.totalPages)
                     processing.isTranslating -> "${s.translatingWait} (${processing.currentPage}/${processing.totalPages})"
                     else -> s.processingPageProgress(processing.currentPage, processing.totalPages)
                 }
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showCancelProcessingConfirm = true }) {
+                        Text(s.cancel)
+                    }
+                }
                 LinearProgressIndicator(
                     progress = {
                         if (processing.totalPages > 0) processing.currentPage.toFloat() / processing.totalPages else 0f
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .padding(bottom = 4.dp)
                 )
             }
 
@@ -203,7 +240,7 @@ fun ReaderScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
@@ -212,10 +249,36 @@ fun ReaderScreen(
                 ) {
                     Text(s.pageOfTotal(state.currentPageNumber, totalPages))
                 }
+                OutlinedButton(
+                    onClick = { showBookLangDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = LanguageHelper.displayName(book?.languageCode ?: "en", prefs.appLanguage == "ar"),
+                        maxLines = 1
+                    )
+                }
+                if (book != null) {
+                    IconButton(
+                        onClick = { showRenameDialog = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = s.renameAudiobook)
+                    }
+                }
+            }
+
+            state.sleepTimerRemainingSeconds?.let { remSec ->
+                val mins = (remSec / 60L).toInt()
+                val secs = (remSec % 60L).toInt()
+                val formatted = String.format(Locale.US, "%d:%02d", mins, secs)
                 Text(
-                    text = LanguageHelper.displayName(book?.languageCode ?: "en", prefs.appLanguage == "ar"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.secondary
+                    text = "${s.sleepTimerTitle}: ${s.sleepTimerRemaining(formatted)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.padding(bottom = 4.dp)
                 )
             }
 
@@ -225,117 +288,185 @@ fun ReaderScreen(
                     .fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                if (prefs.readWithTalkback) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AccessibleSectionHeader(s.talkbackPageTextLabel)
-                        Text(
-                            text = pageText.ifBlank { s.pageBlankMessage },
-                            fontSize = prefs.fontSizeSp.sp,
-                            lineHeight = (prefs.fontSizeSp * 1.45f).sp,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                } else if (state.units.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    ) {
-                        Text(
-                            text = s.pageBlankMessage,
-                            fontSize = prefs.fontSizeSp.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(state.currentUnitIndex, state.currentPageNumber) {
-                        if (state.currentUnitIndex in state.units.indices) {
-                            listState.animateScrollToItem(state.currentUnitIndex)
+                CompositionLocalProvider(LocalLayoutDirection provides bookLayoutDir) {
+                    if (prefs.readWithTalkback) {
+                        val tbParagraphs = remember(pageText) {
+                            TextSplitter.splitParagraphs(pageText)
                         }
-                    }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        itemsIndexed(state.units, key = { idx, u -> "${state.currentPageNumber}_${idx}_${u.startWordIndex}" }) { idx, unit ->
-                            val isActive = idx == state.currentUnitIndex
-                            Text(
-                                text = unit.text,
-                                fontSize = prefs.fontSizeSp.sp,
-                                lineHeight = (prefs.fontSizeSp * 1.45f).sp,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        SelectionContainer {
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { viewModel.jumpToUnit(idx) }
-                                    .padding(vertical = 3.dp)
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                AccessibleSectionHeader(s.talkbackPageTextLabel)
+                                if (tbParagraphs.isEmpty()) {
+                                    Text(
+                                        text = s.pageBlankMessage,
+                                        fontSize = prefs.fontSizeSp.sp,
+                                        lineHeight = (prefs.fontSizeSp * 1.45f).sp
+                                    )
+                                } else {
+                                    tbParagraphs.forEach { para ->
+                                        Text(
+                                            text = para,
+                                            fontSize = prefs.fontSizeSp.sp,
+                                            lineHeight = (prefs.fontSizeSp * 1.45f).sp,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (state.units.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                        ) {
+                            Text(
+                                text = s.pageBlankMessage,
+                                fontSize = prefs.fontSizeSp.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    } else {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(state.currentUnitIndex, state.currentPageNumber) {
+                            if (state.currentUnitIndex in state.units.indices) {
+                                listState.animateScrollToItem(state.currentUnitIndex)
+                            }
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(
+                                state.units,
+                                key = { idx, u -> "${state.currentPageNumber}_${idx}_${u.startWordIndex}" }
+                            ) { idx, unit ->
+                                val isActive = idx == state.currentUnitIndex
+                                // Highlight with border + surface container in addition to bold/color (WCAG 1.4.1)
+                                Surface(
+                                    color = if (isActive) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    border = if (isActive) {
+                                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                    } else {
+                                        null
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { viewModel.jumpToUnit(idx) }
+                                        .semantics(mergeDescendants = true) {
+                                            selected = isActive
+                                            if (isActive) stateDescription = s.activeUnitBadge
+                                        }
+                                ) {
+                                    Text(
+                                        text = unit.text,
+                                        fontSize = prefs.fontSizeSp.sp,
+                                        lineHeight = (prefs.fontSizeSp * 1.45f).sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isActive) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Seek slider scrubs smoothly on drag and dispatches playback jump only on release
-            if (!prefs.readWithTalkback && (state.units.size > 1 || totalPages > 1)) {
-                if (state.units.size > 1) {
-                    var unitDraft by remember(state.currentPageNumber, state.units.size) {
-                        mutableStateOf<Float?>(null)
-                    }
-                    Slider(
-                        value = unitDraft ?: state.currentUnitIndex.toFloat(),
-                        onValueChange = { unitDraft = it },
-                        onValueChangeFinished = {
-                            val finalIdx = (unitDraft ?: state.currentUnitIndex.toFloat())
-                                .roundToInt()
-                                .coerceIn(0, state.units.lastIndex)
-                            unitDraft = null
-                            if (finalIdx != state.currentUnitIndex) {
-                                viewModel.jumpToUnit(finalIdx)
-                            }
-                        },
-                        valueRange = 0f..state.units.lastIndex.toFloat(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = s.pageOfTotal(state.currentPageNumber, totalPages) }
-                    )
-                } else if (totalPages > 1) {
-                    var pageDraft by remember(totalPages) { mutableStateOf<Float?>(null) }
-                    Slider(
-                        value = pageDraft ?: state.currentPageNumber.toFloat(),
-                        onValueChange = { pageDraft = it },
-                        onValueChangeFinished = {
-                            val finalPage = (pageDraft ?: state.currentPageNumber.toFloat())
-                                .roundToInt()
-                                .coerceIn(1, totalPages)
-                            pageDraft = null
-                            if (finalPage != state.currentPageNumber) {
-                                viewModel.goToPage(finalPage)
-                            }
-                        },
-                        valueRange = 1f..totalPages.toFloat(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = s.pageOfTotal(state.currentPageNumber, totalPages) }
-                    )
+            if (state.units.size > 1) {
+                var unitDraft by remember(state.currentPageNumber, state.units.size) {
+                    mutableStateOf<Float?>(null)
                 }
+                // Commit both on finger release and after short debounce so TalkBack ACTION_SET_PROGRESS takes effect
+                LaunchedEffect(unitDraft) {
+                    val draft = unitDraft ?: return@LaunchedEffect
+                    delay(240L)
+                    val targetIdx = draft.roundToInt().coerceIn(0, state.units.lastIndex)
+                    unitDraft = null
+                    if (targetIdx != state.currentUnitIndex) {
+                        viewModel.jumpToUnit(targetIdx)
+                    }
+                }
+                val displayedUnit = (unitDraft?.roundToInt() ?: state.currentUnitIndex) + 1
+                val unitStateDesc = "$displayedUnit / ${state.units.size}"
+                Slider(
+                    value = (unitDraft ?: state.currentUnitIndex.toFloat()).coerceIn(0f, state.units.lastIndex.toFloat()),
+                    onValueChange = { unitDraft = it },
+                    onValueChangeFinished = {
+                        val finalIdx = (unitDraft ?: state.currentUnitIndex.toFloat())
+                            .roundToInt()
+                            .coerceIn(0, state.units.lastIndex)
+                        unitDraft = null
+                        if (finalIdx != state.currentUnitIndex) {
+                            viewModel.jumpToUnit(finalIdx)
+                        }
+                    },
+                    valueRange = 0f..state.units.lastIndex.toFloat(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = s.pageOfTotal(state.currentPageNumber, totalPages)
+                            stateDescription = unitStateDesc
+                        }
+                )
+            } else if (totalPages > 1) {
+                var pageDraft by remember(totalPages) { mutableStateOf<Float?>(null) }
+                LaunchedEffect(pageDraft) {
+                    val draft = pageDraft ?: return@LaunchedEffect
+                    delay(240L)
+                    val targetPage = draft.roundToInt().coerceIn(1, totalPages)
+                    pageDraft = null
+                    if (targetPage != state.currentPageNumber) {
+                        viewModel.goToPage(targetPage)
+                    }
+                }
+                val displayedPage = (pageDraft?.roundToInt() ?: state.currentPageNumber).coerceIn(1, totalPages)
+                Slider(
+                    value = (pageDraft ?: state.currentPageNumber.toFloat()).coerceIn(1f, totalPages.toFloat()),
+                    onValueChange = { pageDraft = it },
+                    onValueChangeFinished = {
+                        val finalPage = (pageDraft ?: state.currentPageNumber.toFloat())
+                            .roundToInt()
+                            .coerceIn(1, totalPages)
+                        pageDraft = null
+                        if (finalPage != state.currentPageNumber) {
+                            viewModel.goToPage(finalPage)
+                        }
+                    },
+                    valueRange = 1f..totalPages.toFloat(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = s.goToPage
+                            stateDescription = s.pageOfTotal(displayedPage, totalPages)
+                        }
+                )
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -380,6 +511,49 @@ fun ReaderScreen(
                 }
             }
         }
+    }
+
+    if (showCancelProcessingConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCancelProcessingConfirm = false },
+            title = { Text(s.cancel) },
+            text = { Text(s.exitProcessingConfirm) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCancelProcessingConfirm = false
+                    viewModel.cancelOngoingProcessing()
+                }) { Text(s.yes) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelProcessingConfirm = false }) { Text(s.no) }
+            }
+        )
+    }
+
+    if (showRenameDialog && book != null) {
+        var nameInput by remember(book.id, book.name) { mutableStateOf(book.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(s.renameAudiobook) },
+            text = {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text(s.bookTitleLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.renameAudiobook(book.id, nameInput)
+                    showRenameDialog = false
+                }) { Text(s.save) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text(s.cancel) }
+            }
+        )
     }
 
     if (showToolsSheet) {
@@ -433,6 +607,29 @@ fun ReaderScreen(
     }
 
     if (showReaderSettingsSheet) {
+        var speedDraft by remember(prefs.speechRate) { mutableStateOf(prefs.speechRate) }
+        var pitchDraft by remember(prefs.pitch) { mutableStateOf(prefs.pitch) }
+        var fontDraft by remember(prefs.fontSizeSp) { mutableStateOf(prefs.fontSizeSp) }
+
+        LaunchedEffect(speedDraft) {
+            if (speedDraft != prefs.speechRate) {
+                delay(180L)
+                viewModel.updatePreferences { it.copy(speechRate = speedDraft) }
+            }
+        }
+        LaunchedEffect(pitchDraft) {
+            if (pitchDraft != prefs.pitch) {
+                delay(180L)
+                viewModel.updatePreferences { it.copy(pitch = pitchDraft) }
+            }
+        }
+        LaunchedEffect(fontDraft) {
+            if (fontDraft != prefs.fontSizeSp) {
+                delay(180L)
+                viewModel.updatePreferences { it.copy(fontSizeSp = fontDraft) }
+            }
+        }
+
         ModalBottomSheet(onDismissRequest = { showReaderSettingsSheet = false }) {
             Column(
                 modifier = Modifier
@@ -476,26 +673,67 @@ fun ReaderScreen(
                 }
 
                 HorizontalDivider()
-                Text("${s.audioSpeed}: ${(prefs.speechRate * 100).roundToInt()}%")
+                val speedLabel = "${(speedDraft * 100).roundToInt()}%"
+                Text("${s.audioSpeed}: $speedLabel")
                 Slider(
-                    value = prefs.speechRate,
-                    onValueChange = { rate -> viewModel.updatePreferences { it.copy(speechRate = rate) } },
-                    valueRange = 0.5f..2.5f
+                    value = speedDraft,
+                    onValueChange = { speedDraft = it },
+                    onValueChangeFinished = { viewModel.updatePreferences { it.copy(speechRate = speedDraft) } },
+                    valueRange = 0.5f..2.5f,
+                    modifier = Modifier.semantics {
+                        contentDescription = s.audioSpeed
+                        stateDescription = speedLabel
+                    }
                 )
 
-                Text("${s.audioPitch}: ${(prefs.pitch * 100).roundToInt()}%")
+                val pitchLabel = "${(pitchDraft * 100).roundToInt()}%"
+                Text("${s.audioPitch}: $pitchLabel")
                 Slider(
-                    value = prefs.pitch,
-                    onValueChange = { pitch -> viewModel.updatePreferences { it.copy(pitch = pitch) } },
-                    valueRange = 0.5f..1.8f
+                    value = pitchDraft,
+                    onValueChange = { pitchDraft = it },
+                    onValueChangeFinished = { viewModel.updatePreferences { it.copy(pitch = pitchDraft) } },
+                    valueRange = 0.5f..1.8f,
+                    modifier = Modifier.semantics {
+                        contentDescription = s.audioPitch
+                        stateDescription = pitchLabel
+                    }
                 )
 
-                Text("${s.fontSize}: ${prefs.fontSizeSp.roundToInt()} sp")
+                val fontLabel = "${fontDraft.roundToInt()} sp"
+                Text("${s.fontSize}: $fontLabel")
                 Slider(
-                    value = prefs.fontSizeSp,
-                    onValueChange = { sz -> viewModel.updatePreferences { it.copy(fontSizeSp = sz) } },
-                    valueRange = 14f..36f
+                    value = fontDraft,
+                    onValueChange = { fontDraft = it },
+                    onValueChangeFinished = { viewModel.updatePreferences { it.copy(fontSizeSp = fontDraft) } },
+                    valueRange = 14f..36f,
+                    modifier = Modifier.semantics {
+                        contentDescription = s.fontSize
+                        stateDescription = fontLabel
+                    }
                 )
+
+                HorizontalDivider()
+                AccessibleSectionHeader(s.sleepTimerTitle)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val timerActive = state.sleepTimerRemainingSeconds != null
+                    OutlinedButton(
+                        onClick = { viewModel.setSleepTimerMinutes(null) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(if (!timerActive) "${s.sleepTimerOff} (${s.selectedState})" else s.sleepTimerOff)
+                    }
+                    listOf(15, 30, 45, 60).forEach { mins ->
+                        OutlinedButton(
+                            onClick = { viewModel.setSleepTimerMinutes(mins) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(s.sleepTimerMinutes(mins))
+                        }
+                    }
+                }
 
                 HorizontalDivider()
                 AccessibleButton(
@@ -560,67 +798,32 @@ fun ReaderScreen(
     }
 
     if (showBookLangDialog) {
-        var langQuery by remember { mutableStateOf("") }
-        val filtered = remember(langQuery) {
-            val q = langQuery.trim()
-            if (q.isEmpty()) {
-                LanguageHelper.supportedLanguages
-            } else {
-                LanguageHelper.supportedLanguages.filter {
-                    it.englishName.contains(q, ignoreCase = true) ||
-                        it.arabicName.contains(q, ignoreCase = true) ||
-                        it.code.contains(q, ignoreCase = true)
-                }
+        val isArabicUi = prefs.appLanguage == "ar"
+        val choices = remember(isArabicUi) {
+            listOf(
+                DropdownChoice(
+                    value = ReaderPlaybackController.AUTO_DETECT_LANG,
+                    label = s.detectAutomatically
+                )
+            ) + LanguageHelper.supportedLanguages.map { lang ->
+                DropdownChoice(
+                    value = lang.code,
+                    label = if (isArabicUi) lang.arabicName else lang.englishName,
+                    subtitle = "${if (isArabicUi) lang.englishName else lang.arabicName} (${lang.code})"
+                )
             }
         }
-        AlertDialog(
-            onDismissRequest = { showBookLangDialog = false },
-            title = { Text(s.setAudiobookLanguage) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AccessibleButton(
-                        text = s.detectAutomatically,
-                        onClick = {
-                            viewModel.setBookLanguage(ReaderPlaybackController.AUTO_DETECT_LANG)
-                            showBookLangDialog = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = langQuery,
-                        onValueChange = { langQuery = it },
-                        label = { Text(s.searchLang) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(filtered, key = { it.code }) { lang ->
-                            val label = if (prefs.appLanguage == "ar") lang.arabicName else lang.englishName
-                            val isSelected = book?.languageCode?.equals(lang.code, ignoreCase = true) == true
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.setBookLanguage(lang.code)
-                                    showBookLangDialog = false
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Text(if (isSelected) "$label (${s.selectedState})" else label)
-                            }
-                        }
-                    }
-                }
+        SearchableChoiceDialog(
+            title = s.setAudiobookLanguage,
+            options = choices,
+            selectedValue = book?.languageCode,
+            onSelect = { code ->
+                viewModel.setBookLanguage(code)
+                showBookLangDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showBookLangDialog = false }) { Text(s.close) }
-            }
+            onDismiss = { showBookLangDialog = false },
+            showSearch = true,
+            searchPlaceholder = s.searchLang
         )
     }
 

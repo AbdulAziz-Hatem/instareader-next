@@ -29,6 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.instareader.next.extraction.ImageProcessor
 import com.instareader.next.extraction.QueuedPhotoItem
@@ -192,13 +195,20 @@ private fun CropEdgeSlider(
     range: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit
 ) {
+    val clamped = value.coerceIn(range.start, range.endInclusive)
+    val percent = "${(clamped * 100).roundToInt()}%"
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium)
         Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
+            value = clamped,
             onValueChange = onValueChange,
             valueRange = range,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = label
+                    stateDescription = percent
+                }
         )
     }
 }

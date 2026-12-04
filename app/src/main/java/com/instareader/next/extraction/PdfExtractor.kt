@@ -127,7 +127,17 @@ class PdfExtractor(
                                     mimeType = "image/jpeg",
                                     languageHint = languageHint
                                 )
-                                val ocrText = ocrResult.getOrNull().orEmpty().trim()
+                                val ocrText = ocrResult.getOrElse { err ->
+                                    if (err is OcrNotConfiguredException && !warnedMissingOcr) {
+                                        warnedMissingOcr = true
+                                        onMissingOcrConfig()
+                                        ""
+                                    } else if (err is OcrNotConfiguredException) {
+                                        ""
+                                    } else {
+                                        throw err
+                                    }
+                                }.trim()
                                 if (ocrText.isNotEmpty()) {
                                     extracted = ocrText
                                 }

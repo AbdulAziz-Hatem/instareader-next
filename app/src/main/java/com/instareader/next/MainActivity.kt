@@ -26,8 +26,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.instareader.next.ui.InstaReaderViewModel
 import com.instareader.next.ui.screens.AboutScreen
+import com.instareader.next.ui.screens.AiProvidersScreen
 import com.instareader.next.ui.screens.HomeScreen
-import com.instareader.next.ui.screens.OcrSettingsScreen
 import com.instareader.next.ui.screens.PreferencesScreen
 import com.instareader.next.ui.screens.ReaderScreen
 import com.instareader.next.ui.screens.RootImportDialogsHost
@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         composable(Routes.OCR_SETTINGS) {
-                            OcrSettingsScreen(
+                            AiProvidersScreen(
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() }
                             )
@@ -150,7 +150,10 @@ class MainActivity : ComponentActivity() {
                             TutorialScreen(onBack = { navController.popBackStack() })
                         }
                         composable(Routes.ABOUT) {
-                            AboutScreen(onBack = { navController.popBackStack() })
+                            AboutScreen(
+                                onShareApp = { viewModel.shareAppDownloadLink() },
+                                onBack = { navController.popBackStack() }
+                            )
                         }
                     }
 

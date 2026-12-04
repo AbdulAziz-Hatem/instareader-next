@@ -14,22 +14,28 @@ import com.instareader.next.data.model.ReadingNavMode
 import com.instareader.next.data.model.SearchMatch
 import com.instareader.next.data.model.SkipRule
 import com.instareader.next.data.model.VoiceNote
+import com.instareader.next.ui.PendingVoiceRecording
 import com.instareader.next.ui.ReaderUiState
 import com.instareader.next.ui.strings.ArabicAppStrings
 import com.instareader.next.ui.strings.EnglishAppStrings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 /**
  * Application-scoped playback and active-reader coordinator so background notification controls,
- * Bluetooth media keys, and AudioFocus transitions work reliably even when `MainActivity` is recreated.
+ * Bluetooth media keys, Sleep Timer, and AudioFocus transitions work reliably even across Activity
+ * recreation.
  */
 class ReaderPlaybackController(
     private val appContext: Context,
@@ -52,6 +58,8 @@ class ReaderPlaybackController(
     private var utteranceBaseWordOffset = 0
     private var lastPersistedProgressMs = 0L
     private var playbackLaunchJob: Job? = null
+    private var searchJob: Job? = null
+    private var sleepTimerJob: Job? = null
 
     private val audioFocusHelper = AudioFocusHelper(
         context = appContext,
@@ -81,8 +89,13 @@ class ReaderPlaybackController(
                 if (utteranceId != activeUtteranceId) return
                 val state = _readerState.value
                 val unit = state.units.getOrNull(state.currentUnitIndex) ?: return
-                val prefixLen = startChar.coerceIn(0, unit.spokenText.length)
-                val wordsBefore = TextSplitter.splitWords(unit.spokenText.take(prefixLen)).size
+                val currentText = if (utteranceBaseWordOffset > 0) {
+                    TextSplitter.sliceFromWordOffset(unit.spokenText, utteranceBaseWordOffset)
+                } else {
+                    unit.spokenText
+                }
+                val prefixLen = startChar.coerceIn(0, currentText.length)
+                val wordsBefore = TextSplitter.splitWords(currentText.take(prefixLen)).size
                 val inUnitOffset = utteranceBaseWordOffset + wordsBefore
                 _readerState.update { it.copy(currentWordOffsetInUnit = inUnitOffset) }
 
@@ -173,7 +186,6 @@ class ReaderPlaybackController(
                 .plus(BookPage(pageNumber = pageNumber, text = text))
                 .sortedBy { it.pageNumber }
             val nextBook = updatedBook ?: currentBook.copy(pageCount = newPages.size)
-            // Only rebuild current page SpeechUnits if the currently viewed page changed, preserving TalkBack focus
             val nextUnits = if (pageNumber == state.currentPageNumber) {
                 buildUnitsForPage(newPages, state.currentPageNumber, state.skipRules, nextBook.languageCode)
             } else {
@@ -232,6 +244,30 @@ class ReaderPlaybackController(
         }
     }
 
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (minutes == null || minutes <= 0) {
+            _readerState.update { it.copy(sleepTimerRemainingSeconds = null) }
+            return
+        }
+        val totalSeconds = minutes * 60L
+        _readerState.update { it.copy(sleepTimerRemainingSeconds = totalSeconds) }
+        sleepTimerJob = appScope.launch {
+            var remaining = totalSeconds
+            while (remaining > 0L) {
+                delay(1_000L)
+                remaining--
+                _readerState.update { it.copy(sleepTimerRemainingSeconds = remaining) }
+            }
+            _readerState.update { it.copy(sleepTimerRemainingSeconds = null) }
+            if (_readerState.value.isPlaying) {
+                pausePlayback()
+                showToast(strings().sleepTimerExpired)
+            }
+        }
+    }
+
     fun togglePlayPause() {
         if (prefsProvider().readWithTalkback) {
             showToast(strings().talkbackNavDisabledMsg)
@@ -252,7 +288,13 @@ class ReaderPlaybackController(
             showToast(strings().pageBlankMessage)
             return
         }
-        playTextSegment(unitIdx = unitIdx, spokenSegment = unit.spokenText, inUnitWordOffset = 0)
+        val offset = state.currentWordOffsetInUnit.coerceAtLeast(0)
+        val segment = if (offset > 0 && prefsProvider().readingNavMode != ReadingNavMode.WORD_WITH_SPELLING) {
+            TextSplitter.sliceFromWordOffset(unit.spokenText, offset)
+        } else {
+            unit.spokenText
+        }
+        playTextSegment(unitIdx = unitIdx, spokenSegment = segment, inUnitWordOffset = offset)
     }
 
     private fun playTextSegment(unitIdx: Int, spokenSegment: String, inUnitWordOffset: Int) {
@@ -266,7 +308,7 @@ class ReaderPlaybackController(
         playbackLaunchJob?.cancel()
         playbackLaunchJob = appScope.launch {
             audioFocusHelper.requestFocus()
-            val pref = repository.getVoicePreference(book.languageCode)
+            val pref = repository.getVoicePreferenceResolved(book.languageCode)
             val prefs = prefsProvider()
             val uid = ttsManager.speak(
                 text = spokenSegment,
@@ -321,13 +363,15 @@ class ReaderPlaybackController(
 
     fun stopPlayback() {
         playbackLaunchJob?.cancel()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         playbackPausedManually = true
         pausedByTransientFocusLoss = false
         activeUtteranceId = null
         audioFocusHelper.abandonFocus()
         ttsManager.stop()
         flushCurrentProgress()
-        _readerState.update { it.copy(isPlaying = false) }
+        _readerState.update { it.copy(isPlaying = false, sleepTimerRemainingSeconds = null) }
         ReaderPlaybackService.stopService(appContext)
     }
 
@@ -335,6 +379,7 @@ class ReaderPlaybackController(
         if (_readerState.value.isPlaying) {
             ttsManager.stop()
         }
+        _readerState.update { it.copy(currentWordOffsetInUnit = 0) }
         playCurrentUnit()
     }
 
@@ -583,41 +628,70 @@ class ReaderPlaybackController(
 
     fun startVoiceNoteRecording(): Boolean {
         val book = _readerState.value.book ?: return false
+        discardPendingVoiceRecording()
         pausePlayback()
         val file = File(repository.getBookVoiceNotesDir(book.dirPath), "vn_${System.currentTimeMillis()}.m4a")
         val ok = voiceNoteManager.startRecording(file).isSuccess
         if (ok) {
-            _readerState.update { it.copy(isRecordingVoiceNote = true) }
+            _readerState.update {
+                it.copy(
+                    isRecordingVoiceNote = true,
+                    recordingStartedAtMs = System.currentTimeMillis()
+                )
+            }
         }
         return ok
     }
 
-    fun cancelActiveVoiceNoteInteraction() {
-        if (_readerState.value.isRecordingVoiceNote) {
-            voiceNoteManager.cancelRecording()
-            _readerState.update { it.copy(isRecordingVoiceNote = false) }
+    /**
+     * Stops active recording and stages [PendingVoiceRecording] so the user can review duration,
+     * preview audio, or enter a custom title before finalizing or discarding.
+     */
+    fun stopRecordingForReview(): PendingVoiceRecording? {
+        val (file, duration) = voiceNoteManager.stopRecording()
+        _readerState.update {
+            it.copy(isRecordingVoiceNote = false, recordingStartedAtMs = 0L)
         }
-        if (_readerState.value.playingVoiceNoteId != null) {
-            voiceNoteManager.stopPlayback()
-            _readerState.update { it.copy(playingVoiceNoteId = null) }
+        if (file == null || !file.exists() || duration < 400L) {
+            runCatching { file?.delete() }
+            showToast(strings().recordingFailedShort)
+            return null
+        }
+        val staged = PendingVoiceRecording(file.absolutePath, duration)
+        _readerState.update { it.copy(pendingVoiceRecording = staged) }
+        return staged
+    }
+
+    fun discardPendingVoiceRecording() {
+        val pending = _readerState.value.pendingVoiceRecording ?: return
+        voiceNoteManager.stopPlayback()
+        runCatching { File(pending.filePath).delete() }
+        _readerState.update {
+            it.copy(
+                pendingVoiceRecording = null,
+                playingVoiceNoteId = if (it.playingVoiceNoteId == PENDING_PREVIEW_ID) null else it.playingVoiceNoteId
+            )
         }
     }
 
-    fun stopAndSaveVoiceNote(title: String): Result<Unit> {
+    fun commitPendingVoiceRecording(title: String): Result<Unit> {
         val state = _readerState.value
         val book = state.book ?: return Result.failure(IllegalStateException("No book"))
+        val pending = state.pendingVoiceRecording
+            ?: return Result.failure(IllegalStateException("No pending recording"))
         val rawTitle = title.trim()
         if (rawTitle.isNotEmpty() && state.voiceNotes.any { it.title.equals(rawTitle, ignoreCase = true) }) {
             showToast(strings().voiceNoteExists)
             return Result.failure(IllegalStateException(strings().voiceNoteExists))
         }
-        val (file, duration) = voiceNoteManager.stopRecording()
-        _readerState.update { it.copy(isRecordingVoiceNote = false) }
-        if (file == null || !file.exists()) {
-            showToast(strings().recordingFailedShort)
-            return Result.failure(IllegalStateException("No recording captured"))
-        }
+        voiceNoteManager.stopPlayback()
         val safeTitle = rawTitle.ifEmpty { "Note ${state.voiceNotes.size + 1}" }
+        _readerState.update {
+            it.copy(
+                pendingVoiceRecording = null,
+                playingVoiceNoteId = if (it.playingVoiceNoteId == PENDING_PREVIEW_ID) null else it.playingVoiceNoteId
+            )
+        }
         appScope.launch {
             val finalTitle = if (repository.voiceNoteTitleExists(book.id, safeTitle)) {
                 "$safeTitle (${System.currentTimeMillis() % 1000})"
@@ -628,13 +702,58 @@ class ReaderPlaybackController(
                 VoiceNote(
                     audioId = book.id,
                     title = finalTitle,
-                    filePath = file.absolutePath,
-                    durationMs = duration
+                    filePath = pending.filePath,
+                    durationMs = pending.durationMs
                 )
             )
             _readerState.update { it.copy(voiceNotes = listOf(saved) + it.voiceNotes) }
         }
         return Result.success(Unit)
+    }
+
+    fun togglePlayPendingVoicePreview() {
+        val pending = _readerState.value.pendingVoiceRecording ?: return
+        if (_readerState.value.playingVoiceNoteId == PENDING_PREVIEW_ID) {
+            voiceNoteManager.stopPlayback()
+            _readerState.update { it.copy(playingVoiceNoteId = null) }
+            return
+        }
+        pausePlayback()
+        voiceNoteManager.playVoiceNote(pending.filePath) {
+            _readerState.update { it.copy(playingVoiceNoteId = null) }
+        }.onSuccess {
+            _readerState.update { it.copy(playingVoiceNoteId = PENDING_PREVIEW_ID) }
+        }
+    }
+
+    fun renameVoiceNote(note: VoiceNote, newTitle: String) {
+        appScope.launch {
+            repository.renameVoiceNote(note.audioId, note.id, newTitle)
+                .onSuccess { clean ->
+                    _readerState.update { s ->
+                        s.copy(
+                            voiceNotes = s.voiceNotes.map {
+                                if (it.id == note.id) it.copy(title = clean) else it
+                            }
+                        )
+                    }
+                }
+                .onFailure {
+                    showToast(strings().voiceNoteExists)
+                }
+        }
+    }
+
+    fun cancelActiveVoiceNoteInteraction() {
+        if (_readerState.value.isRecordingVoiceNote) {
+            voiceNoteManager.cancelRecording()
+            _readerState.update { it.copy(isRecordingVoiceNote = false, recordingStartedAtMs = 0L) }
+        }
+        discardPendingVoiceRecording()
+        if (_readerState.value.playingVoiceNoteId != null) {
+            voiceNoteManager.stopPlayback()
+            _readerState.update { it.copy(playingVoiceNoteId = null) }
+        }
     }
 
     fun togglePlayVoiceNote(note: VoiceNote) {
@@ -666,34 +785,41 @@ class ReaderPlaybackController(
     }
 
     fun searchInBook(query: String, fromPage: Int, toPage: Int) {
+        searchJob?.cancel()
         val trimmed = query.trim()
         val state = _readerState.value
         val pages = state.pages
         if (trimmed.isEmpty()) {
-            _readerState.update { it.copy(searchMatches = emptyList()) }
+            _readerState.update { it.copy(searchMatches = emptyList(), isSearching = false) }
             return
         }
         val locale = Locale.forLanguageTag(state.book?.languageCode ?: "en")
-        val matches = mutableListOf<SearchMatch>()
-        for (page in pages) {
-            if (page.pageNumber !in fromPage..toPage) continue
-            val sentences = TextSplitter.splitSentences(page.text, locale)
-            var wordCursor = 0
-            sentences.forEachIndexed { sIdx, sentence ->
-                if (sentence.contains(trimmed, ignoreCase = true)) {
-                    matches.add(
-                        SearchMatch(
-                            pageNumber = page.pageNumber,
-                            sentenceIndex = sIdx,
-                            wordIndex = wordCursor,
-                            snippet = sentence.take(140)
-                        )
-                    )
+        _readerState.update { it.copy(isSearching = true) }
+        searchJob = appScope.launch {
+            val matches = withContext(Dispatchers.Default) {
+                buildList {
+                    for (page in pages) {
+                        if (page.pageNumber !in fromPage..toPage) continue
+                        val sentences = TextSplitter.splitSentences(page.text, locale)
+                        var wordCursor = 0
+                        sentences.forEachIndexed { sIdx, sentence ->
+                            if (sentence.contains(trimmed, ignoreCase = true)) {
+                                add(
+                                    SearchMatch(
+                                        pageNumber = page.pageNumber,
+                                        sentenceIndex = sIdx,
+                                        wordIndex = wordCursor,
+                                        snippet = sentence.take(140)
+                                    )
+                                )
+                            }
+                            wordCursor += TextSplitter.splitWords(sentence).size
+                        }
+                    }
                 }
-                wordCursor += TextSplitter.splitWords(sentence).size
             }
+            _readerState.update { it.copy(searchMatches = matches, isSearching = false) }
         }
-        _readerState.update { it.copy(searchMatches = matches) }
     }
 
     fun jumpToSearchMatch(match: SearchMatch) {
@@ -738,17 +864,26 @@ class ReaderPlaybackController(
         }
         val currentPageText = state.pages.firstOrNull { it.pageNumber == state.currentPageNumber }?.text.orEmpty()
         val currentPageWords = TextSplitter.splitWords(currentPageText).size
-        val currentUnitWord = (state.units.getOrNull(state.currentUnitIndex)?.startWordIndex ?: 0) +
-            state.currentWordOffsetInUnit
+        val currentUnitWord = ((state.units.getOrNull(state.currentUnitIndex)?.startWordIndex ?: 0) +
+            state.currentWordOffsetInUnit).coerceAtMost(currentPageWords)
         val wordsRead = (wordsBeforeCurrentPage + currentUnitWord).coerceAtMost(totalWords)
         val totalSecs = (totalWords / wordsPerSec).toLong()
         val remSecs = ((totalWords - wordsRead).coerceAtLeast(0) / wordsPerSec).toLong()
 
         val paras = TextSplitter.splitParagraphs(currentPageText)
-        val curPara = if (prefsProvider().readingNavMode == ReadingNavMode.PARAGRAPH) {
-            (state.currentUnitIndex + 1).coerceIn(0, paras.size)
+        val curPara = if (paras.isEmpty()) {
+            0
         } else {
-            1.coerceAtMost(paras.size)
+            var cumWords = 0
+            var foundIdx = paras.size
+            for (i in paras.indices) {
+                cumWords += TextSplitter.splitWords(paras[i]).size
+                if (currentUnitWord < cumWords) {
+                    foundIdx = i + 1
+                    break
+                }
+            }
+            foundIdx.coerceIn(1, paras.size)
         }
 
         return AudiobookStats(
@@ -757,7 +892,7 @@ class ReaderPlaybackController(
             totalReadingSeconds = totalSecs,
             remainingSeconds = remSecs,
             currentPageWords = currentPageWords,
-            currentPageWordIndex = currentUnitWord.coerceAtMost(currentPageWords),
+            currentPageWordIndex = currentUnitWord,
             currentPageParagraphs = paras.size,
             currentPageParagraphIndex = curPara
         )
@@ -874,6 +1009,7 @@ class ReaderPlaybackController(
 
     companion object {
         const val AUTO_DETECT_LANG = "__auto__"
+        const val PENDING_PREVIEW_ID = -99L
         private const val PROGRESS_PERSIST_INTERVAL_MS = 4_000L
     }
 }

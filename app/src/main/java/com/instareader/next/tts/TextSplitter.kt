@@ -89,6 +89,17 @@ object TextSplitter {
     }
 
     /**
+     * Returns the tail of [unitText] starting at 0-based [wordOffset] so paused or resumed playback
+     * respects previous forward/backward seeks inside long units.
+     */
+    fun sliceFromWordOffset(unitText: String, wordOffset: Int): String {
+        if (wordOffset <= 0) return unitText
+        val words = splitWords(unitText)
+        if (words.isEmpty() || wordOffset >= words.size) return unitText
+        return words.drop(wordOffset).joinToString(" ")
+    }
+
+    /**
      * Splits [text] on sentence boundaries (falling back to word boundaries if a sentence is
      * unusually long) so every chunk stays within Android's `TextToSpeech.getMaxSpeechInputLength()`.
      */

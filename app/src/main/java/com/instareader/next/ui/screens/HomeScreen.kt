@@ -1,5 +1,6 @@
 package com.instareader.next.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
@@ -67,10 +69,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.instareader.next.data.model.Audiobook
+import com.instareader.next.extraction.TextAndWebExtractor
 import com.instareader.next.ui.InstaReaderViewModel
 import com.instareader.next.ui.components.AccessibleButton
 import com.instareader.next.ui.components.AccessibleSectionHeader
@@ -89,6 +95,7 @@ fun HomeScreen(
     onOpenAbout: () -> Unit
 ) {
     val s = LocalAppStrings.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val dispatchExport = rememberExportDispatcher(viewModel)
@@ -153,6 +160,25 @@ fun HomeScreen(
                     onClick = {
                         scope.launch { drawerState.close() }
                         onOpenAbout()
+                    }
+                )
+                NavigationDrawerItem(
+                    label = { Text(s.reportBugAction) },
+                    icon = { Icon(Icons.Default.BugReport, contentDescription = null) },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        val uri = Uri.parse("https://github.com/AbdulAziz-Hatem/instareader-next/issues/new/choose")
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                    }
+                )
+                NavigationDrawerItem(
+                    label = { Text(s.shareAppAction) },
+                    icon = { Icon(Icons.Default.Share, contentDescription = null) },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        viewModel.shareAppDownloadLink()
                     }
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -368,6 +394,7 @@ fun HomeScreen(
                             filePickerLauncher.launch(
                                 arrayOf(
                                     "application/pdf",
+                                    "application/epub+zip",
                                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                                     "application/msword",
                                     "application/vnd.ms-powerpoint",
@@ -376,6 +403,7 @@ fun HomeScreen(
                                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                     "text/*",
                                     "text/html",
+                                    "application/xhtml+xml",
                                     "image/*",
                                     "application/zip"
                                 )
@@ -416,11 +444,13 @@ fun HomeScreen(
     }
 
     if (showUrlDialog) {
+        val clipUrl = TextAndWebExtractor.normalizeUrl(viewModel.readClipboardText()).orEmpty()
         UrlInputDialog(
-            initialUrl = viewModel.readClipboardText().takeIf { it.startsWith("http") }.orEmpty(),
-            onConfirm = { url ->
+            initialUrl = clipUrl,
+            detectedFromClipboard = clipUrl.isNotEmpty(),
+            onConfirm = { url, customTitle ->
                 showUrlDialog = false
-                viewModel.importWebUrl(url)
+                viewModel.importWebUrl(url, customTitle)
             },
             onDismiss = { showUrlDialog = false }
         )
@@ -463,6 +493,7 @@ fun HomeScreen(
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
+                    label = { Text(s.bookTitleLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -509,13 +540,13 @@ fun HomeScreen(
                     exportBookTarget = refreshed to shareAfter
                 }
             },
-            onSharePlainText = { from, to ->
+            onSharePlainText = { from, to, includePageNum ->
                 exportBookTarget = null
-                viewModel.sharePlainTextRange(book, from, to)
+                viewModel.sharePlainTextRange(book, from, to, includePageNum)
             },
-            onSelectFormat = { from, to, fmt ->
+            onSelectFormat = { from, to, fmt, includePageNum ->
                 exportBookTarget = null
-                dispatchExport(book, from, to, fmt, shareAfter)
+                dispatchExport(book, from, to, fmt, shareAfter, includePageNum)
             },
             onDismiss = { exportBookTarget = null }
         )
@@ -567,18 +598,25 @@ private fun AudiobookCardItem(
     var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClickLabel = book.name, onClick = onOpen),
+        modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // Keep open action scoped strictly to title/progress column so TalkBack never encounters nested clickables
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clickable(onClickLabel = s.openBookAction(book.name), onClick = onOpen)
+                    .semantics(mergeDescendants = true) {}
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(text = book.name, style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(4.dp))
                 val pageSubtitle = s.pageOfTotal(book.lastReadPage, book.pageCount.coerceAtLeast(1))
@@ -597,7 +635,7 @@ private fun AudiobookCardItem(
                 IconButton(onClick = onResumePartial) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = s.resumePendingPages,
+                        contentDescription = "${s.resumePendingPages}: ${book.name}",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -659,17 +697,34 @@ private fun AudiobookCardItem(
 @Composable
 private fun UrlInputDialog(
     initialUrl: String,
-    onConfirm: (String) -> Unit,
+    detectedFromClipboard: Boolean,
+    onConfirm: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
     var url by rememberSaveable { mutableStateOf(initialUrl) }
+    var customTitle by rememberSaveable { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(s.readWebUrl) },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (detectedFromClipboard) {
+                    Text(
+                        text = s.clipboardDetectedHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+                OutlinedTextField(
+                    value = customTitle,
+                    onValueChange = { customTitle = it },
+                    label = { Text(s.bookTitleLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it; err = null },
@@ -678,8 +733,11 @@ private fun UrlInputDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 err?.let { msg ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(msg, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             }
         },
@@ -688,7 +746,7 @@ private fun UrlInputDialog(
                 if (url.isBlank()) {
                     err = s.invalidUrl
                 } else {
-                    onConfirm(url.trim())
+                    onConfirm(url.trim(), customTitle.trim())
                 }
             }) { Text(s.submit) }
         },
@@ -708,15 +766,24 @@ private fun PlainTextInputDialog(
     var title by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
+    val hasClipboard = remember { clipboardProvider().isNotBlank() }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(s.readText) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (hasClipboard) {
+                    Text(
+                        text = s.clipboardDetectedHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text(s.renameAudiobook) },
+                    label = { Text(s.bookTitleLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -738,7 +805,11 @@ private fun PlainTextInputDialog(
                     Text(s.paste)
                 }
                 err?.let { msg ->
-                    Text(msg, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             }
         },

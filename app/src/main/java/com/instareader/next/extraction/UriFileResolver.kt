@@ -76,6 +76,7 @@ object UriFileResolver {
             ext == "ppt" || mime.contains("ms-powerpoint") -> SourceType.PPT
             ext == "xlsx" || mime.contains("spreadsheetml") -> SourceType.XLSX
             ext == "xls" || mime.contains("ms-excel") -> SourceType.XLS
+            ext == "epub" || mime == "application/epub+zip" || mime.contains("epub") -> SourceType.EPUB
             ext == "zip" || mime.contains("zip") -> SourceType.ZIP
             ext in listOf("html", "htm", "xhtml") || mime == "text/html" || mime == "application/xhtml+xml" -> SourceType.HTML
             ext in SUPPORTED_IMAGE_EXTS || mime.startsWith("image/") -> SourceType.IMAGE
