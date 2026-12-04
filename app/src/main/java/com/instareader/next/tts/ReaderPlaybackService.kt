@@ -18,17 +18,22 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import androidx.media.session.MediaButtonReceiver
+import com.instareader.next.InstaReaderApp
 import com.instareader.next.MainActivity
 import com.instareader.next.R
 
 /**
- * Foreground media playback service keeping TTS reading alive when the user switches apps or turns
- * off the screen, exposing MediaSession controls on lock screen and notification shade.
+ * Foreground media playback service keeping TTS reading alive in background/screen-off mode and
+ * exposing MediaSession + Bluetooth/headset controls without needing Activity recreation.
  */
 class ReaderPlaybackService : Service() {
 
     private var mediaSession: MediaSessionCompat? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    private fun playbackController(): ReaderPlaybackController? =
+        (application as? InstaReaderApp)?.container?.playbackController
 
     override fun onCreate() {
         super.onCreate()
@@ -36,25 +41,24 @@ class ReaderPlaybackService : Service() {
         mediaSession = MediaSessionCompat(this, "InstaReaderMediaSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
-                    dispatchOrReopen(PlaybackAction.TOGGLE_PLAY_PAUSE)
+                    playbackController()?.dispatch(PlaybackAction.TOGGLE_PLAY_PAUSE)
                 }
 
                 override fun onPause() {
-                    dispatchOrReopen(PlaybackAction.TOGGLE_PLAY_PAUSE)
+                    playbackController()?.dispatch(PlaybackAction.TOGGLE_PLAY_PAUSE)
                 }
 
                 override fun onSkipToNext() {
-                    dispatchOrReopen(PlaybackAction.NEXT)
+                    playbackController()?.dispatch(PlaybackAction.NEXT)
                 }
 
                 override fun onSkipToPrevious() {
-                    dispatchOrReopen(PlaybackAction.PREVIOUS)
+                    playbackController()?.dispatch(PlaybackAction.PREVIOUS)
                 }
 
                 override fun onStop() {
-                    PlaybackBridge.dispatch(PlaybackAction.STOP)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    playbackController()?.dispatch(PlaybackAction.STOP)
+                    stopSelfSafely()
                 }
             })
             isActive = true
@@ -62,14 +66,17 @@ class ReaderPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            MediaButtonReceiver.handleIntent(mediaSession, intent)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> dispatchOrReopen(PlaybackAction.TOGGLE_PLAY_PAUSE)
-            ACTION_NEXT -> dispatchOrReopen(PlaybackAction.NEXT)
-            ACTION_PREVIOUS -> dispatchOrReopen(PlaybackAction.PREVIOUS)
+            ACTION_PLAY_PAUSE -> playbackController()?.dispatch(PlaybackAction.TOGGLE_PLAY_PAUSE)
+            ACTION_NEXT -> playbackController()?.dispatch(PlaybackAction.NEXT)
+            ACTION_PREVIOUS -> playbackController()?.dispatch(PlaybackAction.PREVIOUS)
             ACTION_STOP -> {
-                PlaybackBridge.dispatch(PlaybackAction.STOP)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                playbackController()?.dispatch(PlaybackAction.STOP)
+                stopSelfSafely()
                 return START_NOT_STICKY
             }
             ACTION_UPDATE -> {
@@ -77,9 +84,25 @@ class ReaderPlaybackService : Service() {
                 val subtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty()
                 val isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false)
                 val keepAwake = intent.getBooleanExtra(EXTRA_KEEP_AWAKE, true)
-                updateSessionState(title, subtitle, isPlaying)
+                val speechRate = intent.getFloatExtra(EXTRA_SPEECH_RATE, 1.0f)
+                val playLabel = intent.getStringExtra(EXTRA_PLAY_LABEL).orEmpty().ifBlank { getString(R.string.notif_play) }
+                val pauseLabel = intent.getStringExtra(EXTRA_PAUSE_LABEL).orEmpty().ifBlank { getString(R.string.notif_pause) }
+                val prevLabel = intent.getStringExtra(EXTRA_PREV_LABEL).orEmpty().ifBlank { getString(R.string.notif_previous) }
+                val nextLabel = intent.getStringExtra(EXTRA_NEXT_LABEL).orEmpty().ifBlank { getString(R.string.notif_next) }
+                val stopLabel = intent.getStringExtra(EXTRA_STOP_LABEL).orEmpty().ifBlank { getString(R.string.notif_stop) }
+
+                updateSessionState(title, subtitle, isPlaying, speechRate)
                 manageWakeLock(isPlaying && keepAwake)
-                val notification = buildNotification(title, subtitle, isPlaying)
+                val notification = buildNotification(
+                    title = title,
+                    subtitle = subtitle,
+                    isPlaying = isPlaying,
+                    playLabel = playLabel,
+                    pauseLabel = pauseLabel,
+                    prevLabel = prevLabel,
+                    nextLabel = nextLabel,
+                    stopLabel = stopLabel
+                )
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                 } else {
@@ -87,20 +110,17 @@ class ReaderPlaybackService : Service() {
                 }
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             }
-            else -> {
-                stopSelf()
-            }
+            else -> stopSelfSafely()
         }
         return START_NOT_STICKY
     }
 
-    private fun dispatchOrReopen(action: PlaybackAction) {
-        if (!PlaybackBridge.dispatch(action)) {
-            val reopenIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            runCatching { startActivity(reopenIntent) }
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val controller = playbackController()
+        if (controller == null || !controller.readerState.value.isPlaying) {
+            stopSelfSafely()
         }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -112,7 +132,13 @@ class ReaderPlaybackService : Service() {
         super.onDestroy()
     }
 
-    private fun updateSessionState(title: String, subtitle: String, isPlaying: Boolean) {
+    private fun stopSelfSafely() {
+        releaseWakeLock()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun updateSessionState(title: String, subtitle: String, isPlaying: Boolean, speechRate: Float) {
         mediaSession?.setMetadata(
             MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -120,6 +146,7 @@ class ReaderPlaybackService : Service() {
                 .build()
         )
         val state = if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+        val speed = if (isPlaying) speechRate else 0f
         mediaSession?.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(
@@ -130,16 +157,27 @@ class ReaderPlaybackService : Service() {
                         PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
                         PlaybackStateCompat.ACTION_STOP
                 )
-                .setState(state, 0L, 1.0f)
+                .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, speed)
                 .build()
         )
     }
 
-    private fun buildNotification(title: String, subtitle: String, isPlaying: Boolean): Notification {
+    private fun buildNotification(
+        title: String,
+        subtitle: String,
+        isPlaying: Boolean,
+        playLabel: String,
+        pauseLabel: String,
+        prevLabel: String,
+        nextLabel: String,
+        stopLabel: String
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -149,7 +187,7 @@ class ReaderPlaybackService : Service() {
         val stopIntent = servicePendingIntent(4, ACTION_STOP)
 
         val toggleIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-        val toggleLabel = if (isPlaying) getString(R.string.notif_pause) else getString(R.string.notif_play)
+        val toggleLabel = if (isPlaying) pauseLabel else playLabel
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -158,10 +196,10 @@ class ReaderPlaybackService : Service() {
             .setContentIntent(openIntent)
             .setOngoing(isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(android.R.drawable.ic_media_previous, getString(R.string.notif_previous), prevIntent)
+            .addAction(android.R.drawable.ic_media_previous, prevLabel, prevIntent)
             .addAction(toggleIcon, toggleLabel, toggleIntent)
-            .addAction(android.R.drawable.ic_media_next, getString(R.string.notif_next), nextIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.notif_stop), stopIntent)
+            .addAction(android.R.drawable.ic_media_next, nextLabel, nextIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent)
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
@@ -227,13 +265,25 @@ class ReaderPlaybackService : Service() {
         private const val EXTRA_SUBTITLE = "extra_subtitle"
         private const val EXTRA_IS_PLAYING = "extra_is_playing"
         private const val EXTRA_KEEP_AWAKE = "extra_keep_awake"
+        private const val EXTRA_SPEECH_RATE = "extra_speech_rate"
+        private const val EXTRA_PLAY_LABEL = "extra_play_label"
+        private const val EXTRA_PAUSE_LABEL = "extra_pause_label"
+        private const val EXTRA_PREV_LABEL = "extra_prev_label"
+        private const val EXTRA_NEXT_LABEL = "extra_next_label"
+        private const val EXTRA_STOP_LABEL = "extra_stop_label"
 
         fun updateNotification(
             context: Context,
             title: String,
             subtitle: String,
             isPlaying: Boolean,
-            keepAwake: Boolean
+            keepAwake: Boolean,
+            speechRate: Float,
+            playLabel: String,
+            pauseLabel: String,
+            prevLabel: String,
+            nextLabel: String,
+            stopLabel: String
         ) {
             val intent = Intent(context, ReaderPlaybackService::class.java).apply {
                 action = ACTION_UPDATE
@@ -241,15 +291,19 @@ class ReaderPlaybackService : Service() {
                 putExtra(EXTRA_SUBTITLE, subtitle)
                 putExtra(EXTRA_IS_PLAYING, isPlaying)
                 putExtra(EXTRA_KEEP_AWAKE, keepAwake)
+                putExtra(EXTRA_SPEECH_RATE, speechRate)
+                putExtra(EXTRA_PLAY_LABEL, playLabel)
+                putExtra(EXTRA_PAUSE_LABEL, pauseLabel)
+                putExtra(EXTRA_PREV_LABEL, prevLabel)
+                putExtra(EXTRA_NEXT_LABEL, nextLabel)
+                putExtra(EXTRA_STOP_LABEL, stopLabel)
             }
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun stopService(context: Context) {
-            val intent = Intent(context, ReaderPlaybackService::class.java).apply {
-                action = ACTION_STOP
-            }
-            runCatching { context.startService(intent) }
+            val intent = Intent(context, ReaderPlaybackService::class.java)
+            runCatching { context.stopService(intent) }
         }
     }
 }
@@ -259,15 +313,4 @@ enum class PlaybackAction {
     NEXT,
     PREVIOUS,
     STOP
-}
-
-object PlaybackBridge {
-    @Volatile
-    var handler: ((PlaybackAction) -> Unit)? = null
-
-    fun dispatch(action: PlaybackAction): Boolean {
-        val current = handler ?: return false
-        current.invoke(action)
-        return true
-    }
 }

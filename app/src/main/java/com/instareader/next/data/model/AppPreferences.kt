@@ -18,5 +18,6 @@ data class AppPreferences(
     val fontSizeSp: Float = 20f,
     val readingNavMode: ReadingNavMode = ReadingNavMode.PARAGRAPH,
     val geminiApiKey: String = "",
-    val geminiModel: String = "gemini-2.5-flash"
+    val geminiModel: String = "gemini-2.5-flash",
+    val volumeKeySeek: Boolean = false
 )

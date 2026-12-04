@@ -9,11 +9,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -22,10 +21,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,12 +52,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.instareader.next.data.model.Audiobook
+import com.instareader.next.data.model.Bookmark
+import com.instareader.next.data.model.SkipRule
+import com.instareader.next.data.model.VoiceNote
 import com.instareader.next.export.ExportFormat
 import com.instareader.next.tts.LanguageHelper
 import com.instareader.next.ui.InstaReaderViewModel
 import com.instareader.next.ui.components.AccessibleButton
 import com.instareader.next.ui.components.AccessibleSectionHeader
 import com.instareader.next.ui.strings.LocalAppStrings
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 @Composable
@@ -119,6 +126,7 @@ fun ReaderToolsHost(
     val s = LocalAppStrings.current
     val state by viewModel.readerState.collectAsState()
     val prefs by viewModel.preferences.collectAsState()
+    val partialStates by viewModel.partialStates.collectAsState()
     val book = state.book ?: return
     val totalPages = state.pages.size.coerceAtLeast(1)
     val dispatchExport = rememberExportDispatcher(viewModel)
@@ -126,6 +134,7 @@ fun ReaderToolsHost(
     when (activeTool) {
         ActiveToolDialog.NONE -> Unit
         ActiveToolDialog.BOOKMARKS -> {
+            var confirmDelete by remember { mutableStateOf<Bookmark?>(null) }
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(s.bookmarks) },
@@ -165,12 +174,12 @@ fun ReaderToolsHost(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "${s.pageOfTotal(bm.pageNumber, totalPages)}",
+                                                text = s.pageOfTotal(bm.pageNumber, totalPages),
                                                 style = MaterialTheme.typography.labelLarge
                                             )
                                             Text(bm.snippet, maxLines = 2)
                                         }
-                                        IconButton(onClick = { viewModel.deleteBookmark(bm.id) }) {
+                                        IconButton(onClick = { confirmDelete = bm }) {
                                             Icon(Icons.Default.Delete, contentDescription = s.delete)
                                         }
                                     }
@@ -181,18 +190,44 @@ fun ReaderToolsHost(
                 },
                 confirmButton = { TextButton(onClick = onDismiss) { Text(s.close) } }
             )
+            confirmDelete?.let { bm ->
+                AlertDialog(
+                    onDismissRequest = { confirmDelete = null },
+                    title = { Text(s.delete) },
+                    text = { Text(s.confirmDeleteBookmark) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.deleteBookmark(bm.id)
+                            confirmDelete = null
+                        }) { Text(s.yes) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDelete = null }) { Text(s.no) }
+                    }
+                )
+            }
         }
 
         ActiveToolDialog.SKIP_TEXT -> {
             var newPattern by remember { mutableStateOf("") }
+            var showLinePicker by remember { mutableStateOf(false) }
+            var confirmDelete by remember { mutableStateOf<SkipRule?>(null) }
             val currentPageText = state.pages.firstOrNull { it.pageNumber == state.currentPageNumber }?.text.orEmpty()
+            val pageLines = remember(currentPageText) {
+                currentPageText.lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .toList()
+            }
+
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(s.skipText) },
                 text = {
                     Column(
                         modifier = Modifier
-                            .heightIn(max = 400.dp)
+                            .heightIn(max = 420.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -205,12 +240,11 @@ fun ReaderToolsHost(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = {
-                                    if (currentPageText.isNotBlank()) {
-                                        newPattern = currentPageText.lineSequence().firstOrNull().orEmpty()
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp)
+                                onClick = { showLinePicker = true },
+                                enabled = pageLines.isNotEmpty(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                             ) { Text(s.copyFromCurrentPage) }
                             AccessibleButton(
                                 text = s.save,
@@ -234,7 +268,7 @@ fun ReaderToolsHost(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(rule.pattern, modifier = Modifier.weight(1f))
-                                        IconButton(onClick = { viewModel.deleteSkipRule(rule.id) }) {
+                                        IconButton(onClick = { confirmDelete = rule }) {
                                             Icon(Icons.Default.Delete, contentDescription = s.delete)
                                         }
                                     }
@@ -245,6 +279,56 @@ fun ReaderToolsHost(
                 },
                 confirmButton = { TextButton(onClick = onDismiss) { Text(s.close) } }
             )
+
+            if (showLinePicker) {
+                AlertDialog(
+                    onDismissRequest = { showLinePicker = false },
+                    title = { Text(s.copyFromCurrentPage) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(s.tapLineToInsert, style = MaterialTheme.typography.bodyMedium)
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 300.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(pageLines) { line ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            newPattern = line
+                                            showLinePicker = false
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text(line, maxLines = 2)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showLinePicker = false }) { Text(s.close) } }
+                )
+            }
+
+            confirmDelete?.let { rule ->
+                AlertDialog(
+                    onDismissRequest = { confirmDelete = null },
+                    title = { Text(s.delete) },
+                    text = { Text(s.confirmDeleteSkip) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.deleteSkipRule(rule.id)
+                            confirmDelete = null
+                        }) { Text(s.yes) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDelete = null }) { Text(s.no) }
+                    }
+                )
+            }
         }
 
         ActiveToolDialog.NOTES -> {
@@ -252,6 +336,22 @@ fun ReaderToolsHost(
             var tabIndex by remember { mutableIntStateOf(0) }
             var noteDraft by remember(book.id) { mutableStateOf(state.textNotes) }
             var voiceTitle by remember { mutableStateOf("") }
+            var confirmDeleteVoice by remember { mutableStateOf<VoiceNote?>(null) }
+
+            // Debounced auto-save prevents concurrent I/O race on fast typing/dictation
+            LaunchedEffect(noteDraft) {
+                if (noteDraft != state.textNotes) {
+                    delay(400L)
+                    viewModel.saveTextNotes(noteDraft)
+                }
+            }
+
+            // Guarantee mic/player cleanup if dialog disappears or rotates cleanly
+            DisposableEffect(Unit) {
+                onDispose {
+                    viewModel.cancelActiveVoiceNoteInteraction()
+                }
+            }
 
             val micPermLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
@@ -263,8 +363,16 @@ fun ReaderToolsHost(
                 }
             }
 
+            fun closeNotes() {
+                if (noteDraft != state.textNotes) {
+                    viewModel.saveTextNotes(noteDraft)
+                }
+                viewModel.cancelActiveVoiceNoteInteraction()
+                onDismiss()
+            }
+
             AlertDialog(
-                onDismissRequest = onDismiss,
+                onDismissRequest = { closeNotes() },
                 title = { Text(s.notes) },
                 text = {
                     Column(
@@ -280,10 +388,7 @@ fun ReaderToolsHost(
                         if (tabIndex == 0) {
                             OutlinedTextField(
                                 value = noteDraft,
-                                onValueChange = {
-                                    noteDraft = it
-                                    viewModel.saveTextNotes(it)
-                                },
+                                onValueChange = { noteDraft = it },
                                 label = { Text(s.textNotesHint) },
                                 minLines = 5,
                                 maxLines = 10,
@@ -301,13 +406,7 @@ fun ReaderToolsHost(
                                 AccessibleButton(
                                     text = s.stopRecording,
                                     onClick = {
-                                        val duplicate = voiceTitle.isNotBlank() && state.voiceNotes.any {
-                                            it.title.equals(voiceTitle.trim(), ignoreCase = true)
-                                        }
-                                        if (duplicate) {
-                                            viewModel.showToast(s.voiceNoteExists)
-                                        } else {
-                                            viewModel.stopAndSaveVoiceNote(voiceTitle)
+                                        if (viewModel.stopAndSaveVoiceNote(voiceTitle).isSuccess) {
                                             voiceTitle = ""
                                         }
                                     },
@@ -352,7 +451,7 @@ fun ReaderToolsHost(
                                             IconButton(onClick = { viewModel.shareVoiceNote(vn) }) {
                                                 Icon(Icons.Default.Share, contentDescription = s.share)
                                             }
-                                            IconButton(onClick = { viewModel.deleteVoiceNote(vn) }) {
+                                            IconButton(onClick = { confirmDeleteVoice = vn }) {
                                                 Icon(Icons.Default.Delete, contentDescription = s.delete)
                                             }
                                         }
@@ -362,8 +461,25 @@ fun ReaderToolsHost(
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = onDismiss) { Text(s.done) } }
+                confirmButton = { TextButton(onClick = { closeNotes() }) { Text(s.done) } }
             )
+
+            confirmDeleteVoice?.let { vn ->
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteVoice = null },
+                    title = { Text(s.delete) },
+                    text = { Text(s.confirmDeleteVoiceNote) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.deleteVoiceNote(vn)
+                            confirmDeleteVoice = null
+                        }) { Text(s.yes) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDeleteVoice = null }) { Text(s.no) }
+                    }
+                )
+            }
         }
 
         ActiveToolDialog.SEARCH -> {
@@ -445,8 +561,18 @@ fun ReaderToolsHost(
         ActiveToolDialog.EDIT_PAGE -> {
             val currentText = state.pages.firstOrNull { it.pageNumber == state.currentPageNumber }?.text.orEmpty()
             var edited by remember(state.currentPageNumber) { mutableStateOf(currentText) }
+            var confirmDiscard by remember { mutableStateOf(false) }
+
+            fun attemptCancelEdit() {
+                if (edited != currentText) {
+                    confirmDiscard = true
+                } else {
+                    onDismiss()
+                }
+            }
+
             AlertDialog(
-                onDismissRequest = onDismiss,
+                onDismissRequest = { attemptCancelEdit() },
                 title = { Text(s.editCurrentPage) },
                 text = {
                     OutlinedTextField(
@@ -464,9 +590,30 @@ fun ReaderToolsHost(
                     }) { Text(s.save) }
                 },
                 dismissButton = {
-                    TextButton(onClick = onDismiss) { Text(s.cancel) }
+                    TextButton(onClick = { attemptCancelEdit() }) { Text(s.cancel) }
                 }
             )
+
+            if (confirmDiscard) {
+                AlertDialog(
+                    onDismissRequest = { confirmDiscard = false },
+                    title = { Text(s.editCurrentPage) },
+                    text = { Text(s.unsavedChangesMsg) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.saveEditedCurrentPage(edited)
+                            confirmDiscard = false
+                            onDismiss()
+                        }) { Text(s.save) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            confirmDiscard = false
+                            onDismiss()
+                        }) { Text(s.discard) }
+                    }
+                )
+            }
         }
 
         ActiveToolDialog.COPY_TEXT -> {
@@ -525,9 +672,13 @@ fun ReaderToolsHost(
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
+                        AccessibleSectionHeader(s.bookStatsHeader)
+                        Text(s.pageOfTotal(state.currentPageNumber, totalPages))
                         Text("${s.totalReadingTime}: ${formatDuration(stats.totalReadingSeconds)}")
                         Text("${s.timeRemaining}: ${formatDuration(stats.remainingSeconds)}")
-                        Text("${s.totalWords}: ${stats.totalWords} (${stats.wordsRead})")
+                        Text("${s.totalWords}: ${stats.wordsRead} / ${stats.totalWords}")
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        AccessibleSectionHeader(s.pageStatsHeader)
                         Text("${s.currentWord}: ${stats.currentPageWordIndex} / ${stats.currentPageWords}")
                         Text("${s.totalParagraphs}: ${stats.currentPageParagraphs}")
                         Text("${s.currentParagraph}: ${stats.currentPageParagraphIndex} / ${stats.currentPageParagraphs}")
@@ -538,21 +689,50 @@ fun ReaderToolsHost(
         }
 
         ActiveToolDialog.TRANSLATE -> {
-            var fromLang by remember { mutableStateOf(book.languageCode.ifBlank { "en" }) }
+            val translatable = remember { LanguageHelper.translatableLanguages }
+            var langQuery by remember { mutableStateOf("") }
+            val filteredLangs = remember(langQuery, translatable) {
+                val q = langQuery.trim()
+                if (q.isEmpty()) {
+                    translatable
+                } else {
+                    translatable.filter {
+                        it.englishName.contains(q, ignoreCase = true) ||
+                            it.arabicName.contains(q, ignoreCase = true) ||
+                            it.code.contains(q, ignoreCase = true)
+                    }
+                }
+            }
+            var fromLang by remember {
+                mutableStateOf(
+                    LanguageHelper.findTranslateLanguageTag(book.languageCode)?.takeIf {
+                        translatable.any { l -> l.code == it }
+                    } ?: "en"
+                )
+            }
             var toLang by remember { mutableStateOf(if (fromLang == "ar") "en" else "ar") }
             var fromText by remember { mutableStateOf("1") }
             var toText by remember { mutableStateOf(totalPages.toString()) }
             val isArabicUi = prefs.appLanguage == "ar"
+
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text(s.translate) },
                 text = {
                     Column(
                         modifier = Modifier
-                            .heightIn(max = 420.dp)
+                            .heightIn(max = 440.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        OutlinedTextField(
+                            value = langQuery,
+                            onValueChange = { langQuery = it },
+                            label = { Text(s.searchLang) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Text(
                             text = "${s.translateFrom}: ${LanguageHelper.displayName(fromLang, isArabicUi)}",
                             style = MaterialTheme.typography.labelLarge
@@ -561,7 +741,7 @@ fun ReaderToolsHost(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(LanguageHelper.supportedLanguages, key = { "from_${it.code}" }) { lang ->
+                            items(filteredLangs, key = { "from_${it.code}" }) { lang ->
                                 val label = if (isArabicUi) lang.arabicName else lang.englishName
                                 val isSelected = fromLang == lang.code
                                 OutlinedButton(
@@ -576,14 +756,13 @@ fun ReaderToolsHost(
                             text = "${s.translateTo}: ${LanguageHelper.displayName(toLang, isArabicUi)}",
                             style = MaterialTheme.typography.labelLarge
                         )
-                        Column(
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 150.dp)
-                                .verticalScroll(rememberScrollState()),
+                                .heightIn(max = 150.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            LanguageHelper.supportedLanguages.forEach { lang ->
+                            items(filteredLangs, key = { "to_${it.code}" }) { lang ->
                                 val label = if (isArabicUi) lang.arabicName else lang.englishName
                                 val isSelected = toLang == lang.code
                                 OutlinedButton(
@@ -633,9 +812,19 @@ fun ReaderToolsHost(
 
         ActiveToolDialog.SHARE, ActiveToolDialog.DOWNLOAD -> {
             val shareAfter = activeTool == ActiveToolDialog.SHARE
+            val hasPartial = book.isPartiallyProcessed && partialStates.containsKey(book.id)
             ShareOrDownloadFormatDialog(
                 book = book,
                 shareAfter = shareAfter,
+                hasPartial = hasPartial,
+                onResumePendingAndRetry = {
+                    onDismiss()
+                    viewModel.resumePartialProcessing(book.id)
+                },
+                onSharePlainText = { from, to ->
+                    onDismiss()
+                    viewModel.sharePlainTextRange(book, from, to)
+                },
                 onSelectFormat = { from, to, fmt ->
                     onDismiss()
                     dispatchExport(book, from, to, fmt, shareAfter)
@@ -650,13 +839,17 @@ fun ReaderToolsHost(
 fun ShareOrDownloadFormatDialog(
     book: Audiobook,
     shareAfter: Boolean,
+    hasPartial: Boolean = false,
+    onResumePendingAndRetry: (() -> Unit)? = null,
+    onSharePlainText: ((Int, Int) -> Unit)? = null,
     onSelectFormat: (fromPage: Int, toPage: Int, format: ExportFormat) -> Unit,
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
     val total = book.pageCount.coerceAtLeast(1)
-    var fromText by remember { mutableStateOf("1") }
-    var toText by remember { mutableStateOf(total.toString()) }
+    var fromText by remember(book.id, total) { mutableStateOf("1") }
+    var toText by remember(book.id, total) { mutableStateOf(total.toString()) }
+    var pendingShareTextRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun validatedRange(): Pair<Int, Int> {
         val f = (fromText.toIntOrNull() ?: 1).coerceIn(1, total)
@@ -680,6 +873,16 @@ fun ShareOrDownloadFormatDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error
                     )
+                    if (hasPartial && onResumePendingAndRetry != null) {
+                        OutlinedButton(
+                            onClick = onResumePendingAndRetry,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text(s.completePendingFirst)
+                        }
+                    }
                 }
                 Text(
                     text = s.avoidTalkbackExportNote,
@@ -717,7 +920,11 @@ fun ShareOrDownloadFormatDialog(
                         text = label,
                         onClick = {
                             val (f, t) = validatedRange()
-                            onSelectFormat(f, t, fmt)
+                            if (shareAfter && fmt == ExportFormat.TEXT && onSharePlainText != null) {
+                                pendingShareTextRange = f to t
+                            } else {
+                                onSelectFormat(f, t, fmt)
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -728,6 +935,36 @@ fun ShareOrDownloadFormatDialog(
             TextButton(onClick = onDismiss) { Text(s.cancel) }
         }
     )
+
+    pendingShareTextRange?.let { (f, t) ->
+        AlertDialog(
+            onDismissRequest = { pendingShareTextRange = null },
+            title = { Text(s.shareTextTypeTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AccessibleButton(
+                        text = s.sharePlainText,
+                        onClick = {
+                            pendingShareTextRange = null
+                            onSharePlainText?.invoke(f, t)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    AccessibleButton(
+                        text = s.shareTextFile,
+                        onClick = {
+                            pendingShareTextRange = null
+                            onSelectFormat(f, t, ExportFormat.TEXT)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingShareTextRange = null }) { Text(s.cancel) }
+            }
+        )
+    }
 }
 
 private fun formatDuration(totalSeconds: Long): String {

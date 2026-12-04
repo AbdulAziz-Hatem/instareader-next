@@ -18,6 +18,7 @@ data class SpeechUnit(
  */
 object TextSplitter {
 
+    const val MAX_TTS_SPEECH_CHARS = 3400
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val NEWLINES_REGEX = Regex("\n+")
 
@@ -87,41 +88,117 @@ object TextSplitter {
         return sentenceStartWords[targetIdx] to remaining
     }
 
+    /**
+     * Splits [text] on sentence boundaries (falling back to word boundaries if a sentence is
+     * unusually long) so every chunk stays within Android's `TextToSpeech.getMaxSpeechInputLength()`.
+     */
+    fun chunkSpeechText(
+        text: String,
+        maxChars: Int = MAX_TTS_SPEECH_CHARS,
+        locale: Locale = Locale.getDefault()
+    ): List<String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        if (clean.length <= maxChars) return listOf(clean)
+
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+
+        fun flushCurrent() {
+            if (current.isNotEmpty()) {
+                chunks.add(current.toString().trim())
+                current.clear()
+            }
+        }
+
+        fun appendTokenAwareWords(longPart: String) {
+            val words = splitWords(longPart)
+            for (word in words) {
+                if (word.length > maxChars) {
+                    flushCurrent()
+                    var start = 0
+                    while (start < word.length) {
+                        val end = (start + maxChars).coerceAtMost(word.length)
+                        chunks.add(word.substring(start, end))
+                        start = end
+                    }
+                    continue
+                }
+                if (current.isNotEmpty() && current.length + 1 + word.length > maxChars) {
+                    flushCurrent()
+                }
+                if (current.isNotEmpty()) current.append(' ')
+                current.append(word)
+            }
+        }
+
+        for (sentence in splitSentences(clean, locale)) {
+            if (sentence.length > maxChars) {
+                flushCurrent()
+                appendTokenAwareWords(sentence)
+                continue
+            }
+            if (current.isNotEmpty() && current.length + 1 + sentence.length > maxChars) {
+                flushCurrent()
+            }
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(sentence)
+        }
+        flushCurrent()
+        return chunks
+    }
+
     fun buildUnits(
         cleanText: String,
         mode: ReadingNavMode,
-        isArabicSpelling: Boolean
+        isArabicSpelling: Boolean,
+        locale: Locale = Locale.getDefault()
     ): List<SpeechUnit> {
         if (cleanText.isBlank()) return emptyList()
         val allWords = splitWords(cleanText)
         if (allWords.isEmpty()) return emptyList()
 
         return when (mode) {
-            ReadingNavMode.PAGE -> listOf(
-                SpeechUnit(
-                    index = 0,
-                    text = cleanText.trim(),
-                    spokenText = cleanText.trim(),
-                    startWordIndex = 0,
-                    endWordIndex = (allWords.size - 1).coerceAtLeast(0)
-                )
-            )
-            ReadingNavMode.PARAGRAPH -> {
-                val paragraphs = splitParagraphs(cleanText)
+            ReadingNavMode.PAGE -> {
+                val chunks = chunkSpeechText(cleanText.trim(), MAX_TTS_SPEECH_CHARS, locale)
                 var wordCursor = 0
-                paragraphs.mapIndexed { idx, para ->
-                    val count = splitWords(para).size.coerceAtLeast(1)
+                chunks.mapIndexed { idx, chunk ->
+                    val count = splitWords(chunk).size.coerceAtLeast(1)
                     val startW = wordCursor
                     val endW = (wordCursor + count - 1).coerceAtMost(allWords.lastIndex)
                     wordCursor = (endW + 1).coerceAtMost(allWords.size)
                     SpeechUnit(
                         index = idx,
-                        text = para,
-                        spokenText = para,
+                        text = chunk,
+                        spokenText = chunk,
                         startWordIndex = startW,
                         endWordIndex = endW
                     )
                 }
+            }
+            ReadingNavMode.PARAGRAPH -> {
+                val paragraphs = splitParagraphs(cleanText)
+                val out = mutableListOf<SpeechUnit>()
+                var wordCursor = 0
+                paragraphs.forEach { para ->
+                    val parts = chunkSpeechText(para, MAX_TTS_SPEECH_CHARS, locale)
+                    parts.forEach { part ->
+                        val count = splitWords(part).size.coerceAtLeast(1)
+                        val startW = wordCursor
+                        val endW = (wordCursor + count - 1).coerceAtMost(allWords.lastIndex)
+                        wordCursor = (endW + 1).coerceAtMost(allWords.size)
+                        out.add(
+                            SpeechUnit(
+                                index = out.size,
+                                text = part,
+                                spokenText = part,
+                                startWordIndex = startW,
+                                endWordIndex = endW
+                            )
+                        )
+                    }
+                }
+                out
             }
             ReadingNavMode.WORD -> allWords.mapIndexed { idx, w ->
                 SpeechUnit(

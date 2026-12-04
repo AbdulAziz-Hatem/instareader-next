@@ -19,6 +19,11 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+data class ZipImportResult(
+    val audiobook: Audiobook,
+    val metadataCorrupted: Boolean = false
+)
+
 /**
  * Exports and restores complete audiobook backup `.zip` archives including pages, `metadata.json`
  * (bookmarks & skip rules), text notes, and voice notes, with strict Zip-Slip protection.
@@ -26,6 +31,7 @@ import java.util.zip.ZipOutputStream
 object ZipArchiveHandler {
 
     private const val MAX_ENTRY_BYTES = 50L * 1024L * 1024L
+    private val PAGE_NUMBER_REGEX = Regex("(\\d+)")
 
     suspend fun exportAudiobookZip(
         repository: AudiobookRepository,
@@ -57,7 +63,7 @@ object ZipArchiveHandler {
         repository: AudiobookRepository,
         zipFile: File,
         fallbackName: String
-    ): Result<Audiobook> = withContext(Dispatchers.IO) {
+    ): Result<ZipImportResult> = withContext(Dispatchers.IO) {
         var createdBook: Audiobook? = null
         try {
             val shell = repository.createAudiobookShell(
@@ -109,9 +115,10 @@ object ZipArchiveHandler {
             }
             repository.updatePageCountAndPartial(shell.id, pageFiles.size, isPartial = false)
 
+            var metadataCorrupted = false
             val metaFile = File(destRoot, "metadata.json")
             if (metaFile.exists()) {
-                restoreMetadata(repository, shell.id, metaFile)
+                metadataCorrupted = !restoreMetadata(repository, shell.id, metaFile)
             }
 
             val voiceDir = File(destRoot, "notes/voice")
@@ -128,7 +135,7 @@ object ZipArchiveHandler {
             }
 
             val finalBook = repository.getAudiobook(shell.id) ?: shell
-            Result.success(finalBook)
+            Result.success(ZipImportResult(finalBook, metadataCorrupted))
         } catch (t: Throwable) {
             createdBook?.let { runCatching { repository.deleteAudiobook(it.id) } }
             if (t is CancellationException) throw t
@@ -144,7 +151,7 @@ object ZipArchiveHandler {
             destRoot.listFiles()?.filter { it.isFile && it.extension.equals("txt", ignoreCase = true) }.orEmpty()
         }
         return candidates.sortedBy { file ->
-            Regex("(\\d+)").find(file.nameWithoutExtension)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+            PAGE_NUMBER_REGEX.find(file.nameWithoutExtension)?.value?.toIntOrNull() ?: Int.MAX_VALUE
         }
     }
 
@@ -152,62 +159,60 @@ object ZipArchiveHandler {
         repository: AudiobookRepository,
         audioId: Long,
         metaFile: File
-    ) {
-        runCatching {
-            val json = JSONObject(metaFile.readText(Charsets.UTF_8))
-            val preferredName = json.optString("audioName").trim()
-            if (preferredName.isNotEmpty()) {
-                repository.renameAudiobook(audioId, repository.getUniqueSuggestedName(preferredName))
-            }
-            val lang = json.optString("language").trim()
-            if (lang.isNotEmpty()) {
-                repository.updateLanguage(audioId, lang, userSelected = false)
-            }
-            val lastPage = json.optInt("lastReadPage", 1).coerceAtLeast(1)
-            val wordSoFar = json.optInt("wordSoFar", 0).coerceAtLeast(0)
-            repository.updateProgress(audioId, lastPage, wordSoFar)
+    ): Boolean = runCatching {
+        val json = JSONObject(metaFile.readText(Charsets.UTF_8))
+        val preferredName = json.optString("audioName").trim()
+        if (preferredName.isNotEmpty()) {
+            repository.renameAudiobook(audioId, repository.getUniqueSuggestedName(preferredName))
+        }
+        val lang = json.optString("language").trim()
+        if (lang.isNotEmpty()) {
+            repository.updateLanguage(audioId, lang, userSelected = false)
+        }
+        val lastPage = json.optInt("lastReadPage", 1).coerceAtLeast(1)
+        val wordSoFar = json.optInt("wordSoFar", 0).coerceAtLeast(0)
+        repository.updateProgress(audioId, lastPage, wordSoFar)
 
-            val bookmarks = json.optJSONArray("bookMarks")
-            if (bookmarks != null) {
-                for (i in 0 until bookmarks.length()) {
-                    val item = bookmarks.optJSONObject(i) ?: continue
-                    repository.addBookmark(
-                        Bookmark(
-                            audioId = audioId,
-                            pageNumber = item.optInt("pageNo", 1).coerceAtLeast(1),
-                            wordIndex = item.optInt("wordIndex", 0).coerceAtLeast(0),
-                            snippet = item.optString("snippet", ""),
-                            createdAt = item.optLong("createdDate", System.currentTimeMillis())
-                        )
+        val bookmarks = json.optJSONArray("bookMarks")
+        if (bookmarks != null) {
+            for (i in 0 until bookmarks.length()) {
+                val item = bookmarks.optJSONObject(i) ?: continue
+                repository.addBookmark(
+                    Bookmark(
+                        audioId = audioId,
+                        pageNumber = item.optInt("pageNo", 1).coerceAtLeast(1),
+                        wordIndex = item.optInt("wordIndex", 0).coerceAtLeast(0),
+                        snippet = item.optString("snippet", ""),
+                        createdAt = item.optLong("createdDate", System.currentTimeMillis())
                     )
-                }
+                )
             }
+        }
 
-            val skips = json.optJSONArray("skipWords")
-            if (skips != null) {
-                for (i in 0 until skips.length()) {
-                    val item = skips.opt(i)
-                    when (item) {
-                        is JSONObject -> {
-                            val pat = item.optString("pattern").trim()
-                            if (pat.isNotEmpty()) {
-                                repository.addSkipRule(
-                                    SkipRule(
-                                        audioId = audioId,
-                                        pattern = pat,
-                                        isRegex = item.optBoolean("isRegex", false)
-                                    )
+        val skips = json.optJSONArray("skipWords")
+        if (skips != null) {
+            for (i in 0 until skips.length()) {
+                val item = skips.opt(i)
+                when (item) {
+                    is JSONObject -> {
+                        val pat = item.optString("pattern").trim()
+                        if (pat.isNotEmpty()) {
+                            repository.addSkipRule(
+                                SkipRule(
+                                    audioId = audioId,
+                                    pattern = pat,
+                                    isRegex = item.optBoolean("isRegex", false)
                                 )
-                            }
+                            )
                         }
-                        is String -> {
-                            if (item.isNotBlank()) {
-                                repository.addSkipRule(SkipRule(audioId = audioId, pattern = item.trim()))
-                            }
+                    }
+                    is String -> {
+                        if (item.isNotBlank()) {
+                            repository.addSkipRule(SkipRule(audioId = audioId, pattern = item.trim()))
                         }
                     }
                 }
             }
         }
-    }
+    }.isSuccess
 }

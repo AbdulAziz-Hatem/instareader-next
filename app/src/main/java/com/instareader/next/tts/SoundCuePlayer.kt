@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -14,36 +15,56 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 /**
- * Generates soft, non-intrusive PCM audio cues (page turn, processing tick, process complete)
- * without external audio assets.
+ * Generates soft PCM audio cues sequentially via a bounded conflated channel with cooldown throttling
+ * so rapid page extraction never exhausts Android AudioFlinger `AudioTrack` handles.
  */
 class SoundCuePlayer {
 
+    private enum class CueType {
+        PROCESSING_TICK,
+        PAGE_TURN,
+        PROCESS_COMPLETE
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cueChannel = Channel<CueType>(Channel.CONFLATED)
+
+    @Volatile
+    private var lastTickAtMs = 0L
+
+    init {
+        scope.launch {
+            for (cue in cueChannel) {
+                when (cue) {
+                    CueType.PROCESSING_TICK -> playToneSuspending(520.0, 65, 0.14)
+                    CueType.PAGE_TURN -> playToneSuspending(440.0, 80, 0.16)
+                    CueType.PROCESS_COMPLETE -> {
+                        playToneSuspending(523.25, 110, 0.2)
+                        playToneSuspending(659.25, 160, 0.22)
+                    }
+                }
+            }
+        }
+    }
 
     fun playProcessingTick() {
-        playTone(freqHz = 520.0, durationMs = 70, gain = 0.14)
+        val now = System.currentTimeMillis()
+        if (now - lastTickAtMs < MIN_TICK_COOLDOWN_MS) return
+        lastTickAtMs = now
+        cueChannel.trySend(CueType.PROCESSING_TICK)
     }
 
     fun playPageTurn() {
-        playTone(freqHz = 440.0, durationMs = 85, gain = 0.16)
+        cueChannel.trySend(CueType.PAGE_TURN)
     }
 
     fun playProcessComplete() {
-        scope.launch {
-            playToneSuspending(freqHz = 523.25, durationMs = 110, gain = 0.2)
-            playToneSuspending(freqHz = 659.25, durationMs = 160, gain = 0.22)
-        }
+        cueChannel.trySend(CueType.PROCESS_COMPLETE)
     }
 
     fun release() {
+        cueChannel.close()
         scope.cancel()
-    }
-
-    private fun playTone(freqHz: Double, durationMs: Int, gain: Double) {
-        scope.launch {
-            playToneSuspending(freqHz, durationMs, gain)
-        }
     }
 
     private suspend fun playToneSuspending(freqHz: Double, durationMs: Int, gain: Double) {
@@ -77,11 +98,15 @@ class SoundCuePlayer {
             try {
                 track.write(samples, 0, samples.size)
                 track.play()
-                delay(durationMs.toLong() + 30L)
+                delay(durationMs.toLong() + 25L)
             } finally {
                 runCatching { track.stop() }
-                track.release()
+                runCatching { track.release() }
             }
         }
+    }
+
+    companion object {
+        private const val MIN_TICK_COOLDOWN_MS = 350L
     }
 }

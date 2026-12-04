@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-build-${{ github.ref }}
@@ -18,6 +18,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -60,12 +62,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VERSION_NAME}"
           ls -la app/build/outputs/apk/release/
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 --clobber app/build/outputs/apk/release/*.apk
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber app/build/outputs/apk/release/*.apk
           else
-            gh release create v1.0.0 \
-              --title "InstaReader Next v1.0.0" \
+            gh release create "$TAG" \
+              --title "InstaReader Next ${TAG}" \
               --notes "Automated release builds for arm64-v8a, armeabi-v7a, and universal APKs." \
               app/build/outputs/apk/release/*.apk
           fi

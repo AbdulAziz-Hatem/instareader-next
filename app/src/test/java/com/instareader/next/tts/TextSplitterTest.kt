@@ -51,4 +51,20 @@ class TextSplitterTest {
 
         assertNull(TextSplitter.stepSentenceOffset(text, currentWordOffsetInUnit = 0, delta = -1))
     }
+
+    @Test
+    fun buildUnits_pageModeLongText_splitsUnderMaxTtsLimitWithoutBreakingWords() {
+        val sentence = "Accessible reading works cleanly on real Android devices. "
+        val longText = sentence.repeat(140).trim() // ~8000 chars
+        assertTrue(longText.length > TextSplitter.MAX_TTS_SPEECH_CHARS)
+
+        val units = TextSplitter.buildUnits(longText, ReadingNavMode.PAGE, isArabicSpelling = false)
+        assertTrue(units.size >= 3)
+        assertTrue(units.all { it.spokenText.length <= TextSplitter.MAX_TTS_SPEECH_CHARS })
+        assertEquals(0, units.first().startWordIndex)
+        assertEquals(
+            TextSplitter.splitWords(longText).size - 1,
+            units.last().endWordIndex
+        )
+    }
 }

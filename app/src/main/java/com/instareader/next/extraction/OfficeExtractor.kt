@@ -23,6 +23,7 @@ import java.util.zip.ZipInputStream
 object OfficeExtractor {
 
     private const val MAX_ENTRY_BYTES = 25 * 1024 * 1024
+    private const val MAX_TOTAL_XML_BYTES = 60 * 1024 * 1024L
     private val TRAILING_XML_NUM_REGEX = Regex("(\\d+)\\.xml$")
 
     suspend fun extractDocx(file: File): List<String> = withContext(Dispatchers.IO) {
@@ -126,24 +127,30 @@ object OfficeExtractor {
         val parser = newXmlParser(xmlBytes)
         val out = StringBuilder()
         var inParagraph = false
+        var delDepth = 0
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> {
                     when (parser.name) {
-                        "p" -> inParagraph = true
-                        "br", "cr" -> out.append('\n')
-                        "tab" -> out.append('\t')
-                        "t", "delText" -> {
+                        "del", "w:del" -> delDepth++
+                        "p", "w:p" -> if (delDepth == 0) inParagraph = true
+                        "br", "w:br", "cr", "w:cr" -> if (delDepth == 0) out.append('\n')
+                        "tab", "w:tab" -> if (delDepth == 0) out.append('\t')
+                        "t", "w:t" -> {
                             val text = parser.nextText()
-                            if (text.isNotEmpty()) out.append(text)
+                            if (delDepth == 0 && text.isNotEmpty()) out.append(text)
                         }
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if (parser.name == "p" && inParagraph) {
-                        out.append('\n')
-                        inParagraph = false
+                    when (parser.name) {
+                        "del", "w:del" -> if (delDepth > 0) delDepth--
+                        "tc", "w:tc" -> if (delDepth == 0 && out.isNotEmpty() && !out.last().isWhitespace()) out.append(' ')
+                        "p", "w:p" -> if (delDepth == 0 && inParagraph) {
+                            out.append('\n')
+                            inParagraph = false
+                        }
                     }
                 }
             }
@@ -247,6 +254,7 @@ object OfficeExtractor {
 
     private fun readZipXmlEntries(file: File, predicate: (String) -> Boolean): Map<String, ByteArray> {
         val map = mutableMapOf<String, ByteArray>()
+        var cumulativeBytes = 0L
         ZipInputStream(FileInputStream(file)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
@@ -260,7 +268,8 @@ object OfficeExtractor {
                         val n = zis.read(buf)
                         if (n <= 0) break
                         total += n
-                        if (total > MAX_ENTRY_BYTES) {
+                        cumulativeBytes += n
+                        if (total > MAX_ENTRY_BYTES || cumulativeBytes > MAX_TOTAL_XML_BYTES) {
                             throw IllegalStateException("ZIP entry exceeds size limit: $safeName")
                         }
                         out.write(buf, 0, n)

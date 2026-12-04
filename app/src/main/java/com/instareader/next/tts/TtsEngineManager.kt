@@ -1,6 +1,7 @@
 package com.instareader.next.tts
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -29,9 +30,16 @@ data class TtsVoiceInfo(
     val requiresNetwork: Boolean
 )
 
+enum class TtsLanguageStatus {
+    AVAILABLE,
+    MISSING_DATA,
+    NOT_SUPPORTED,
+    INIT_FAILED
+}
+
 /**
  * Manages Android `TextToSpeech` lifecycle, engine discovery (Google TTS, eSpeak, Auto TTS,
- * Vocalizer, etc.), per-language voice selection, sample preview, and utterance progress callbacks.
+ * Vocalizer, etc.), per-language voice selection, availability diagnostics, and utterance callbacks.
  *
  * Uses a dedicated `exportTts` instance for `synthesizeToFile` so interactive playback `stop()` calls
  * cannot cancel or wedge ongoing audio file synthesis.
@@ -53,6 +61,11 @@ class TtsEngineManager(context: Context) {
     private var exportEnginePackage: String? = null
     private val pendingExports = ConcurrentHashMap<String, (Boolean) -> Unit>()
 
+    private val speechAudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
     interface PlaybackListener {
         fun onUtteranceStart(utteranceId: String)
         fun onWordRange(utteranceId: String, startChar: Int, endChar: Int)
@@ -70,7 +83,9 @@ class TtsEngineManager(context: Context) {
                     return@withContext tts
                 }
                 shutdownPlaybackTts()
-                val (created, resolvedPkg) = createAndInitTts(targetPkg, isExportChannel = false)
+                val (created, resolvedPkg) = withTimeoutOrNull(TTS_INIT_TIMEOUT_MS) {
+                    createAndInitTts(targetPkg, isExportChannel = false)
+                } ?: (null to null)
                 tts = created
                 activeEnginePackage = resolvedPkg
                 created
@@ -84,7 +99,9 @@ class TtsEngineManager(context: Context) {
                 return@withContext exportTts
             }
             shutdownExportTts()
-            val (created, resolvedPkg) = createAndInitTts(targetPkg, isExportChannel = true)
+            val (created, resolvedPkg) = withTimeoutOrNull(TTS_INIT_TIMEOUT_MS) {
+                createAndInitTts(targetPkg, isExportChannel = true)
+            } ?: (null to null)
             exportTts = created
             exportEnginePackage = resolvedPkg
             created
@@ -97,6 +114,7 @@ class TtsEngineManager(context: Context) {
         var instance: TextToSpeech? = null
         val initListener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
+                runCatching { instance?.setAudioAttributes(speechAudioAttributes) }
                 if (isExportChannel) attachExportListener(instance) else attachListener(instance)
                 val resolvedPkg = targetPkg ?: runCatching { instance?.defaultEngine }.getOrNull()
                 if (cont.isActive) cont.resume(instance to resolvedPkg)
@@ -114,8 +132,6 @@ class TtsEngineManager(context: Context) {
             runCatching { instance?.shutdown() }
         }
     }
-
-    fun getCurrentTts(): TextToSpeech? = tts
 
     suspend fun listInstalledEngines(): List<TtsEngineInfo> = withContext(Dispatchers.Main) {
         val instance = ensureInitialized() ?: return@withContext emptyList()
@@ -149,6 +165,26 @@ class TtsEngineManager(context: Context) {
             }
     }
 
+    suspend fun checkLanguageAvailability(
+        enginePackage: String?,
+        languageCode: String
+    ): TtsLanguageStatus {
+        if (enginePackage == AUTO_TTS_PACKAGE) return TtsLanguageStatus.AVAILABLE
+        val instance = ensureInitialized(enginePackage) ?: return TtsLanguageStatus.INIT_FAILED
+        return withContext(Dispatchers.Main) {
+            val code = runCatching {
+                instance.isLanguageAvailable(Locale.forLanguageTag(languageCode))
+            }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            when (code) {
+                TextToSpeech.LANG_AVAILABLE,
+                TextToSpeech.LANG_COUNTRY_AVAILABLE,
+                TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE -> TtsLanguageStatus.AVAILABLE
+                TextToSpeech.LANG_MISSING_DATA -> TtsLanguageStatus.MISSING_DATA
+                else -> TtsLanguageStatus.NOT_SUPPORTED
+            }
+        }
+    }
+
     suspend fun speakSample(
         enginePackage: String,
         languageCode: String,
@@ -180,12 +216,15 @@ class TtsEngineManager(context: Context) {
         voiceName: String? = null,
         localeTag: String? = null,
         rate: Float = 1.0f,
-        pitch: Float = 1.0f
+        pitch: Float = 1.0f,
+        onBeforeDispatch: (utteranceId: String) -> Unit = {}
     ): String? {
         val instance = ensureInitialized(enginePackage) ?: return null
         return withContext(Dispatchers.Main) {
             applyVoiceSettings(instance, languageCode, voiceName, localeTag, rate, pitch)
             val utteranceId = "utt_${UUID.randomUUID()}"
+            // Register utterance ID before Binder IPC call so instant onDone/onRangeStart is never dropped
+            onBeforeDispatch(utteranceId)
             val res = instance.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             if (res == TextToSpeech.SUCCESS) utteranceId else null
         }
@@ -346,6 +385,7 @@ class TtsEngineManager(context: Context) {
 
     companion object {
         const val AUTO_TTS_PACKAGE = "com.vnspeak.autotts"
+        private const val TTS_INIT_TIMEOUT_MS = 10_000L
         private const val EXPORT_CHUNK_TIMEOUT_MS = 90_000L
     }
 }

@@ -91,14 +91,28 @@ class AudiobookRepository(
             dbHelper.upsertPage(audioId, pageNumber, pageFile.absolutePath)
         }
 
-    suspend fun updatePageCountAndPartial(audioId: Long, pageCount: Int, isPartial: Boolean) =
-        withContext(Dispatchers.IO) {
-            dbHelper.updatePageCountAndPartial(audioId, pageCount, isPartial)
-            if (!isPartial) {
-                dbHelper.clearPartialState(audioId)
-            }
-            refreshLibrary()
+    suspend fun updatePageCountAndPartial(
+        audioId: Long,
+        pageCount: Int,
+        isPartial: Boolean,
+        refreshLibraryNow: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        dbHelper.updatePageCountAndPartial(audioId, pageCount, isPartial)
+        if (!isPartial) {
+            dbHelper.clearPartialState(audioId)
         }
+        if (refreshLibraryNow) {
+            refreshLibrary()
+        } else {
+            _audiobooks.value = _audiobooks.value.map {
+                if (it.id == audioId) {
+                    it.copy(pageCount = pageCount, isPartiallyProcessed = isPartial)
+                } else {
+                    it
+                }
+            }
+        }
+    }
 
     suspend fun savePartialState(partial: PartiallyProcessedAudio) = withContext(Dispatchers.IO) {
         dbHelper.savePartialState(partial)
@@ -133,12 +147,6 @@ class AudiobookRepository(
             val content = if (file.exists()) file.readText(Charsets.UTF_8) else ""
             BookPage(pageNumber = pageNum, text = content, filePath = path)
         }
-    }
-
-    suspend fun loadPageText(audioId: Long, pageNumber: Int): String = withContext(Dispatchers.IO) {
-        val book = dbHelper.getAudiobookById(audioId) ?: return@withContext ""
-        val file = File(File(book.dirPath, "pages"), "page_$pageNumber.txt")
-        if (file.exists()) file.readText(Charsets.UTF_8) else ""
     }
 
     suspend fun getAudiobook(audioId: Long): Audiobook? = withContext(Dispatchers.IO) {

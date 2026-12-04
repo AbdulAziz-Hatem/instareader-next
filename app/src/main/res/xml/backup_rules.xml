@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="database" path="instareader_next.db" />
+    <exclude domain="database" path="instareader_next.db-journal" />
+    <exclude domain="database" path="instareader_next.db-wal" />
+</full-backup-content>

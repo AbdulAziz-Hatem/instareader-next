@@ -1,5 +1,8 @@
 package com.instareader.next.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -42,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.instareader.next.tts.LanguageHelper
 import com.instareader.next.tts.TtsEngineManager
+import com.instareader.next.tts.TtsLanguageStatus
 import com.instareader.next.ui.InstaReaderViewModel
 import com.instareader.next.ui.components.AccessibleButton
 import com.instareader.next.ui.components.AccessibleSectionHeader
@@ -98,6 +104,12 @@ fun PreferencesScreen(
                 checked = prefs.readAutomatically,
                 onCheckedChange = { v -> viewModel.updatePreferences { it.copy(readAutomatically = v) } }
             )
+            AccessibleSwitchRow(
+                title = s.volumeKeySeek,
+                subtitle = s.volumeKeySeekDesc,
+                checked = prefs.volumeKeySeek,
+                onCheckedChange = { v -> viewModel.updatePreferences { it.copy(volumeKeySeek = v) } }
+            )
             HorizontalDivider()
             AccessibleSwitchRow(
                 title = s.processingSound,
@@ -127,15 +139,20 @@ fun PreferencesScreen(
 @Composable
 fun TtsVoiceSettingsScreen(
     viewModel: InstaReaderViewModel,
+    initialLanguageCode: String? = null,
     onBack: () -> Unit
 ) {
     val s = LocalAppStrings.current
+    val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsState()
     val engines by viewModel.installedEngines.collectAsState()
     val voices by viewModel.availableVoices.collectAsState()
     val savedPrefs by viewModel.voicePreferences.collectAsState()
+    val langStatus by viewModel.ttsLanguageStatus.collectAsState()
 
-    var selectedLang by remember { mutableStateOf(prefs.appLanguage) }
+    var selectedLang by remember(initialLanguageCode) {
+        mutableStateOf(initialLanguageCode?.takeIf { it.isNotBlank() } ?: prefs.appLanguage)
+    }
     var langQuery by remember { mutableStateOf("") }
     var selectedEngine by remember { mutableStateOf("") }
 
@@ -156,7 +173,7 @@ fun TtsVoiceSettingsScreen(
         viewModel.loadTtsEngines()
     }
 
-    LaunchedEffect(engines, selectedLang, savedPrefs) {
+    LaunchedEffect(engines, selectedLang) {
         val saved = savedPrefs.firstOrNull { it.langCode == selectedLang }
         val engineToLoad = saved?.ttsPackageName ?: engines.firstOrNull()?.packageName.orEmpty()
         if (engineToLoad.isNotEmpty()) {
@@ -185,7 +202,9 @@ fun TtsVoiceSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AccessibleSectionHeader(s.selectLanguage)
+            AccessibleSectionHeader(
+                "${s.selectLanguage}: ${LanguageHelper.displayName(selectedLang, prefs.appLanguage == "ar")}"
+            )
             OutlinedTextField(
                 value = langQuery,
                 onValueChange = { langQuery = it },
@@ -250,6 +269,36 @@ fun TtsVoiceSettingsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.secondary
                 )
+            }
+
+            if (langStatus != null && langStatus != TtsLanguageStatus.AVAILABLE) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = s.ttsLangMissingMsg,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val ttsIntent = Intent("com.android.settings.TTS_SETTINGS")
+                                runCatching { context.startActivity(ttsIntent) }
+                                    .onFailure {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                                    }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(s.openSystemTtsSettings)
+                        }
+                    }
+                }
             }
 
             AccessibleSectionHeader(s.selectVoice)
@@ -404,6 +453,7 @@ fun TutorialScreen(onBack: () -> Unit) {
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
     val s = LocalAppStrings.current
+    val context = LocalContext.current
     Scaffold(
         topBar = {
             TopAppBar(
@@ -422,12 +472,22 @@ fun AboutScreen(onBack: () -> Unit) {
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             AccessibleSectionHeader(s.appName)
+            Text(text = s.aboutContent, style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = s.aboutContent,
-                style = MaterialTheme.typography.bodyLarge
+                text = s.privacyAssurance,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            AccessibleButton(
+                text = s.openGithubRepo,
+                onClick = {
+                    val uri = Uri.parse("https://github.com/AbdulAziz-Hatem/instareader-next")
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

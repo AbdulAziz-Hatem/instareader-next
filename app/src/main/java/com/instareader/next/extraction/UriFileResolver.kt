@@ -49,6 +49,23 @@ object UriFileResolver {
             }
         }
 
+    private const val STALE_CACHE_AGE_MS = 24L * 60L * 60L * 1000L
+    private val SUPPORTED_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "tif", "tiff")
+
+    fun cleanupStaleCacheFiles(context: Context) {
+        val cutoff = System.currentTimeMillis() - STALE_CACHE_AGE_MS
+        listOf("imports", "camera", "exports").forEach { folder ->
+            val dir = File(context.cacheDir, folder)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < cutoff) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
+        }
+    }
+
     fun detectSourceType(fileName: String, mime: String): SourceType {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return when {
@@ -60,7 +77,8 @@ object UriFileResolver {
             ext == "xlsx" || mime.contains("spreadsheetml") -> SourceType.XLSX
             ext == "xls" || mime.contains("ms-excel") -> SourceType.XLS
             ext == "zip" || mime.contains("zip") -> SourceType.ZIP
-            ext in listOf("jpg", "jpeg", "png", "webp", "bmp") || mime.startsWith("image/") -> SourceType.IMAGE
+            ext in listOf("html", "htm", "xhtml") || mime == "text/html" || mime == "application/xhtml+xml" -> SourceType.HTML
+            ext in SUPPORTED_IMAGE_EXTS || mime.startsWith("image/") -> SourceType.IMAGE
             ext == "txt" || mime.startsWith("text/") -> SourceType.TXT
             else -> SourceType.TXT
         }

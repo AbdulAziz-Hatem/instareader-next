@@ -36,6 +36,7 @@ class PreferencesRepository(private val context: Context) {
         val READING_NAV_MODE = stringPreferencesKey("reading_nav_mode")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val VOLUME_KEY_SEEK = booleanPreferencesKey("volume_key_seek")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { it.toAppPreferences() }
@@ -58,6 +59,7 @@ class PreferencesRepository(private val context: Context) {
             mutable[Keys.READING_NAV_MODE] = next.readingNavMode.key
             mutable[Keys.GEMINI_API_KEY] = next.geminiApiKey.trim()
             mutable[Keys.GEMINI_MODEL] = next.geminiModel.trim().ifEmpty { "gemini-2.5-flash" }
+            mutable[Keys.VOLUME_KEY_SEEK] = next.volumeKeySeek
         }
     }
 
@@ -76,6 +78,7 @@ class PreferencesRepository(private val context: Context) {
         fontSizeSp = (this[Keys.FONT_SIZE_SP] ?: 20f).coerceIn(14f, 38f),
         readingNavMode = ReadingNavMode.fromKey(this[Keys.READING_NAV_MODE]),
         geminiApiKey = this[Keys.GEMINI_API_KEY] ?: "",
-        geminiModel = this[Keys.GEMINI_MODEL] ?: "gemini-2.5-flash"
+        geminiModel = this[Keys.GEMINI_MODEL] ?: "gemini-2.5-flash",
+        volumeKeySeek = this[Keys.VOLUME_KEY_SEEK] ?: false
     )
 }

@@ -29,6 +29,7 @@ enum class SourceType {
     XLS,
     TXT,
     URL,
+    HTML,
     PLAIN_TEXT,
     ZIP
 }
