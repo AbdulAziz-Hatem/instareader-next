@@ -17,13 +17,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Help
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Menu
@@ -139,7 +139,7 @@ fun HomeScreen(
                 )
                 NavigationDrawerItem(
                     label = { Text(s.howToUseApp) },
-                    icon = { Icon(Icons.Default.Help, contentDescription = null) },
+                    icon = { Icon(Icons.AutoMirrored.Filled.Help, contentDescription = null) },
                     selected = false,
                     onClick = {
                         scope.launch { drawerState.close() }

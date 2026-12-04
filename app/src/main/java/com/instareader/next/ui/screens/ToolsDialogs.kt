@@ -32,8 +32,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -381,7 +381,7 @@ fun ReaderToolsHost(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TabRow(selectedTabIndex = tabIndex) {
+                        PrimaryTabRow(selectedTabIndex = tabIndex) {
                             Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text(s.textNotes) })
                             Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text(s.voiceNotes) })
                         }

@@ -7,23 +7,24 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.extractor.WordExtractor
 import org.apache.poi.poifs.filesystem.POIFSFileSystem
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
+import org.xml.sax.Attributes
+import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipInputStream
+import javax.xml.parsers.SAXParserFactory
 
 /**
  * Extracts readable text pages from Office documents:
- * - Modern OOXML (`.docx`, `.pptx`, `.xlsx`) via streaming ZIP + `XmlPullParser` (fast, low memory).
+ * - Modern OOXML (`.docx`, `.pptx`, `.xlsx`) via streaming ZIP + hardened `SAXParser` (fast, low memory).
  * - Legacy OLE2 (`.doc`, `.ppt`, `.xls`) via Apache POI scratchpad/core.
  */
 object OfficeExtractor {
 
     private const val MAX_ENTRY_BYTES = 25 * 1024 * 1024
-    private const val MAX_TOTAL_XML_BYTES = 60 * 1024 * 1024L
+    private const val MAX_TOTAL_XML_BYTES = 60L * 1024L * 1024L
     private val TRAILING_XML_NUM_REGEX = Regex("(\\d+)\\.xml$")
 
     suspend fun extractDocx(file: File): List<String> = withContext(Dispatchers.IO) {
@@ -124,131 +125,174 @@ object OfficeExtractor {
     }
 
     internal fun parseDocxDocumentXml(xmlBytes: ByteArray): String {
-        val parser = newXmlParser(xmlBytes)
         val out = StringBuilder()
-        var inParagraph = false
+        val textBuf = StringBuilder()
         var delDepth = 0
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    when (parser.name) {
-                        "del", "w:del" -> delDepth++
-                        "p", "w:p" -> if (delDepth == 0) inParagraph = true
-                        "br", "w:br", "cr", "w:cr" -> if (delDepth == 0) out.append('\n')
-                        "tab", "w:tab" -> if (delDepth == 0) out.append('\t')
-                        "t", "w:t" -> {
-                            val text = parser.nextText()
-                            if (delDepth == 0 && text.isNotEmpty()) out.append(text)
-                        }
-                    }
-                }
-                XmlPullParser.END_TAG -> {
-                    when (parser.name) {
-                        "del", "w:del" -> if (delDepth > 0) delDepth--
-                        "tc", "w:tc" -> if (delDepth == 0 && out.isNotEmpty() && !out.last().isWhitespace()) out.append(' ')
-                        "p", "w:p" -> if (delDepth == 0 && inParagraph) {
-                            out.append('\n')
-                            inParagraph = false
-                        }
+        var inParagraph = false
+        var captureText = false
+
+        parseXmlSax(xmlBytes, object : DefaultHandler() {
+            override fun startElement(uri: String?, localName: String?, qName: String, attributes: Attributes?) {
+                when (qName.substringAfter(':')) {
+                    "del" -> delDepth++
+                    "p" -> if (delDepth == 0) inParagraph = true
+                    "br", "cr" -> if (delDepth == 0) out.append('\n')
+                    "tab" -> if (delDepth == 0) out.append('\t')
+                    "t" -> if (delDepth == 0) {
+                        textBuf.clear()
+                        captureText = true
                     }
                 }
             }
-            event = parser.next()
-        }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                if (captureText && delDepth == 0) {
+                    textBuf.appendRange(ch, start, start + length)
+                }
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String) {
+                when (qName.substringAfter(':')) {
+                    "del" -> if (delDepth > 0) delDepth--
+                    "t" -> if (captureText) {
+                        if (delDepth == 0 && textBuf.isNotEmpty()) out.append(textBuf)
+                        captureText = false
+                        textBuf.clear()
+                    }
+                    "tc" -> if (delDepth == 0 && out.isNotEmpty() && !out.last().isWhitespace()) out.append(' ')
+                    "p" -> if (delDepth == 0 && inParagraph) {
+                        out.append('\n')
+                        inParagraph = false
+                    }
+                }
+            }
+        })
         return out.toString().trim()
     }
 
     internal fun parseGenericXmlText(xmlBytes: ByteArray): String {
-        val parser = newXmlParser(xmlBytes)
         val out = StringBuilder()
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    if (parser.name == "t") {
-                        val text = parser.nextText()
-                        if (text.isNotEmpty()) out.append(text)
-                    } else if (parser.name == "br") {
-                        out.append('\n')
+        val textBuf = StringBuilder()
+        var captureText = false
+
+        parseXmlSax(xmlBytes, object : DefaultHandler() {
+            override fun startElement(uri: String?, localName: String?, qName: String, attributes: Attributes?) {
+                when (qName.substringAfter(':')) {
+                    "t" -> {
+                        textBuf.clear()
+                        captureText = true
                     }
-                }
-                XmlPullParser.END_TAG -> {
-                    if (parser.name == "p") {
-                        out.append('\n')
-                    }
+                    "br" -> out.append('\n')
                 }
             }
-            event = parser.next()
-        }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                if (captureText) textBuf.appendRange(ch, start, start + length)
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String) {
+                when (qName.substringAfter(':')) {
+                    "t" -> if (captureText) {
+                        if (textBuf.isNotEmpty()) out.append(textBuf)
+                        captureText = false
+                        textBuf.clear()
+                    }
+                    "p" -> out.append('\n')
+                }
+            }
+        })
         return out.toString().trim()
     }
 
     internal fun parseXlsxSharedStrings(xmlBytes: ByteArray): List<String> {
-        val parser = newXmlParser(xmlBytes)
         val strings = mutableListOf<String>()
         val current = StringBuilder()
         var insideSi = false
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    if (parser.name == "si") {
+        var insideT = false
+
+        parseXmlSax(xmlBytes, object : DefaultHandler() {
+            override fun startElement(uri: String?, localName: String?, qName: String, attributes: Attributes?) {
+                when (qName.substringAfter(':')) {
+                    "si" -> {
                         insideSi = true
                         current.clear()
-                    } else if (insideSi && parser.name == "t") {
-                        current.append(parser.nextText())
                     }
+                    "t" -> if (insideSi) insideT = true
                 }
-                XmlPullParser.END_TAG -> {
-                    if (parser.name == "si" && insideSi) {
+            }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                if (insideSi && insideT) current.appendRange(ch, start, start + length)
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String) {
+                when (qName.substringAfter(':')) {
+                    "t" -> insideT = false
+                    "si" -> if (insideSi) {
                         strings.add(current.toString())
                         insideSi = false
                     }
                 }
             }
-            event = parser.next()
-        }
+        })
         return strings
     }
 
     internal fun parseXlsxSheet(xmlBytes: ByteArray, sharedStrings: List<String>): String {
-        val parser = newXmlParser(xmlBytes)
         val out = StringBuilder()
         val rowValues = mutableListOf<String>()
+        val valBuf = StringBuilder()
         var currentType: String? = null
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    when (parser.name) {
-                        "row" -> rowValues.clear()
-                        "c" -> currentType = parser.getAttributeValue(null, "t")
-                        "v" -> {
-                            val raw = parser.nextText()
-                            val resolved = if (currentType == "s") {
-                                raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: raw
-                            } else {
-                                raw
-                            }
-                            if (resolved.isNotBlank()) rowValues.add(resolved.trim())
-                        }
-                        "t" -> {
-                            if (currentType == "inlineStr") {
-                                val inline = parser.nextText().trim()
-                                if (inline.isNotEmpty()) rowValues.add(inline)
-                            }
-                        }
+        var captureV = false
+        var captureInlineT = false
+
+        parseXmlSax(xmlBytes, object : DefaultHandler() {
+            override fun startElement(uri: String?, localName: String?, qName: String, attributes: Attributes?) {
+                when (qName.substringAfter(':')) {
+                    "row" -> rowValues.clear()
+                    "c" -> currentType = attributes?.getValue("t")
+                    "v" -> {
+                        valBuf.clear()
+                        captureV = true
+                    }
+                    "t" -> if (currentType == "inlineStr") {
+                        valBuf.clear()
+                        captureInlineT = true
                     }
                 }
-                XmlPullParser.END_TAG -> {
-                    if (parser.name == "row" && rowValues.isNotEmpty()) {
+            }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                if (captureV || captureInlineT) {
+                    valBuf.appendRange(ch, start, start + length)
+                }
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String) {
+                when (qName.substringAfter(':')) {
+                    "v" -> if (captureV) {
+                        val raw = valBuf.toString()
+                        val resolved = if (currentType == "s") {
+                            raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: raw
+                        } else {
+                            raw
+                        }
+                        if (resolved.isNotBlank()) rowValues.add(resolved.trim())
+                        captureV = false
+                        valBuf.clear()
+                    }
+                    "t" -> if (captureInlineT) {
+                        val inline = valBuf.toString().trim()
+                        if (inline.isNotEmpty()) rowValues.add(inline)
+                        captureInlineT = false
+                        valBuf.clear()
+                    }
+                    "row" -> if (rowValues.isNotEmpty()) {
                         out.append(rowValues.joinToString(", ")).append('\n')
                     }
                 }
             }
-            event = parser.next()
-        }
+        })
         return out.toString().trim()
     }
 
@@ -283,11 +327,14 @@ object OfficeExtractor {
         return map
     }
 
-    private fun newXmlParser(bytes: ByteArray): XmlPullParser {
-        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
-        return factory.newPullParser().apply {
-            setInput(ByteArrayInputStream(bytes), "UTF-8")
+    private fun parseXmlSax(bytes: ByteArray, handler: DefaultHandler) {
+        val factory = SAXParserFactory.newInstance().apply {
+            isNamespaceAware = false
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
+        factory.newSAXParser().parse(ByteArrayInputStream(bytes), handler)
     }
 
     private fun extractTrailingNumber(name: String): Int {

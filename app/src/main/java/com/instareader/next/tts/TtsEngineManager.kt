@@ -113,13 +113,14 @@ class TtsEngineManager(context: Context) {
     ): Pair<TextToSpeech?, String?> = suspendCancellableCoroutine { cont ->
         var instance: TextToSpeech? = null
         val initListener = TextToSpeech.OnInitListener { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                runCatching { instance?.setAudioAttributes(speechAudioAttributes) }
-                if (isExportChannel) attachExportListener(instance) else attachListener(instance)
-                val resolvedPkg = targetPkg ?: runCatching { instance?.defaultEngine }.getOrNull()
-                if (cont.isActive) cont.resume(instance to resolvedPkg)
+            val current = instance
+            if (status == TextToSpeech.SUCCESS && current != null) {
+                runCatching { current.setAudioAttributes(speechAudioAttributes) }
+                if (isExportChannel) attachExportListener(current) else attachListener(current)
+                val resolvedPkg = targetPkg ?: runCatching { current.defaultEngine }.getOrNull()
+                if (cont.isActive) cont.resume(current to resolvedPkg)
             } else {
-                runCatching { instance?.shutdown() }
+                runCatching { current?.shutdown() }
                 if (cont.isActive) cont.resume(null to null)
             }
         }
