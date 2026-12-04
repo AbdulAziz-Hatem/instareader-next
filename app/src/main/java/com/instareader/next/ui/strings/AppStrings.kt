@@ -558,39 +558,39 @@ data class TtsVoiceStringsData(
  * stays well under Android DEX's 255-register invocation limit.
  */
 class AppStrings(
-    val common: CommonStringsData,
-    val ai: AiStringsData,
-    val ingestion: IngestionStringsData,
-    val reader: ReaderStringsData,
-    val tools: ToolsStringsData,
-    val tts: TtsVoiceStringsData,
+    private val commonGroup: CommonStringsData,
+    private val aiGroup: AiStringsData,
+    private val ingestionGroup: IngestionStringsData,
+    private val readerGroup: ReaderStringsData,
+    private val toolsGroup: ToolsStringsData,
+    private val ttsGroup: TtsVoiceStringsData,
     val tutorialSections: List<TutorialSection>
-) : CommonStrings by common,
-    AiStrings by ai,
-    IngestionStrings by ingestion,
-    ReaderStrings by reader,
-    ToolsStrings by tools,
-    TtsVoiceStrings by tts {
+) : CommonStrings by commonGroup,
+    AiStrings by aiGroup,
+    IngestionStrings by ingestionGroup,
+    ReaderStrings by readerGroup,
+    ToolsStrings by toolsGroup,
+    TtsVoiceStrings by ttsGroup {
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is AppStrings) return false
-        return common == other.common &&
-            ai == other.ai &&
-            ingestion == other.ingestion &&
-            reader == other.reader &&
-            tools == other.tools &&
-            tts == other.tts &&
+        return commonGroup == other.commonGroup &&
+            aiGroup == other.aiGroup &&
+            ingestionGroup == other.ingestionGroup &&
+            readerGroup == other.readerGroup &&
+            toolsGroup == other.toolsGroup &&
+            ttsGroup == other.ttsGroup &&
             tutorialSections == other.tutorialSections
     }
 
     override fun hashCode(): Int {
-        var result = common.hashCode()
-        result = 31 * result + ai.hashCode()
-        result = 31 * result + ingestion.hashCode()
-        result = 31 * result + reader.hashCode()
-        result = 31 * result + tools.hashCode()
-        result = 31 * result + tts.hashCode()
+        var result = commonGroup.hashCode()
+        result = 31 * result + aiGroup.hashCode()
+        result = 31 * result + ingestionGroup.hashCode()
+        result = 31 * result + readerGroup.hashCode()
+        result = 31 * result + toolsGroup.hashCode()
+        result = 31 * result + ttsGroup.hashCode()
         result = 31 * result + tutorialSections.hashCode()
         return result
     }
@@ -599,7 +599,7 @@ class AppStrings(
 }
 
 private fun buildArabicAppStrings(): AppStrings = AppStrings(
-    common = CommonStringsData(
+    commonGroup = CommonStringsData(
         appName = "InstaReader Next",
         myAudiobooks = "كتبي الصوتية",
         searchAudiobooks = "البحث في كتبك الصوتية",
@@ -667,7 +667,7 @@ private fun buildArabicAppStrings(): AppStrings = AppStrings(
         pageTurnSound = "صوت تقليب الصفحة عند الانتقال",
         processCompleteSound = "صوت تنبيه عند اكتمال المعالجة"
     ),
-    ai = AiStringsData(
+    aiGroup = AiStringsData(
         aiProviderLabel = "مزود الذكاء الاصطناعي النشط للصور والـ PDF المصور",
         aiModelLabel = "النموذج المختار (Model)",
         addAiProvider = "إضافة مزود جديد",
@@ -692,7 +692,7 @@ private fun buildArabicAppStrings(): AppStrings = AppStrings(
         ocrKeyMissingNotice = "هذه الصفحة مصورة وتحتاج إعداد مزود ذكاء اصطناعي ونموذج رؤية فعال في الإعدادات لاستخراج نصها.",
         ocrErrorBannerPrefix = { msg -> "فشل استخراج النص بالذكاء الاصطناعي: $msg" }
     ),
-    ingestion = IngestionStringsData(
+    ingestionGroup = IngestionStringsData(
         choosePages = "اختيار نطاق الصفحات",
         fromPage = "من الصفحة",
         toPage = "إلى الصفحة",
@@ -726,7 +726,7 @@ private fun buildArabicAppStrings(): AppStrings = AppStrings(
         applyChanges = "تطبيق",
         photoCountLabel = { count -> "عدد الصور المضافة: $count" }
     ),
-    reader = ReaderStringsData(
+    readerGroup = ReaderStringsData(
         creatingAudiobook = "جارٍ تجهيز الكتاب الصوتي...",
         processingPageProgress = { cur, tot -> "جارٍ معالجة الصفحة $cur من $tot" },
         exportingAudioProgress = { cur, tot -> "جارٍ تصدير الصوت: الصفحة $cur من $tot" },
@@ -773,7 +773,7 @@ private fun buildArabicAppStrings(): AppStrings = AppStrings(
         ttsUnavailableMsg = "محرك النطق غير متاح أو غير مهيأ لهذه اللغة.",
         recordingFailedShort = "التسجيل قصير جداً أو فشل التقاط الصوت."
     ),
-    tools = ToolsStringsData(
+    toolsGroup = ToolsStringsData(
         share = "مشاركة",
         download = "تنزيل إلى مجلد Downloads",
         formatZip = "ملف نسخ احتياطي ZIP (يشمل الملاحظات والإشارات)",
@@ -842,7 +842,7 @@ private fun buildArabicAppStrings(): AppStrings = AppStrings(
         skipTextEmpty = "لا توجد قواعد تخطي حالياً.",
         confirmDeleteSkip = "هل تريد حذف قاعدة التخطي هذه؟"
     ),
-    tts = TtsVoiceStringsData(
+    ttsGroup = TtsVoiceStringsData(
         configuredLanguagesHeader = "اللغات المُخصّصة والمُستخدمة حالياً",
         resetLanguageVoice = "استعادة الافتراضي",
         systemDefaultBadge = "افتراضي النظام",
@@ -887,7 +887,7 @@ private fun buildArabicAppStrings(): AppStrings = AppStrings(
 )
 
 private fun buildEnglishAppStrings(): AppStrings = AppStrings(
-    common = CommonStringsData(
+    commonGroup = CommonStringsData(
         appName = "InstaReader Next",
         myAudiobooks = "My Audiobooks",
         searchAudiobooks = "Search your Audiobooks",
@@ -955,7 +955,7 @@ private fun buildEnglishAppStrings(): AppStrings = AppStrings(
         pageTurnSound = "Page turn sound",
         processCompleteSound = "Process complete chime"
     ),
-    ai = AiStringsData(
+    aiGroup = AiStringsData(
         aiProviderLabel = "Active AI Provider for Image & Scanned PDF OCR",
         aiModelLabel = "Selected Model",
         addAiProvider = "Add AI Provider",
@@ -980,7 +980,7 @@ private fun buildEnglishAppStrings(): AppStrings = AppStrings(
         ocrKeyMissingNotice = "This page is scanned and needs an active AI provider and vision model in Settings to extract text.",
         ocrErrorBannerPrefix = { msg -> "AI OCR failed: $msg" }
     ),
-    ingestion = IngestionStringsData(
+    ingestionGroup = IngestionStringsData(
         choosePages = "Choose Pages",
         fromPage = "From Page",
         toPage = "To Page",
@@ -1014,7 +1014,7 @@ private fun buildEnglishAppStrings(): AppStrings = AppStrings(
         applyChanges = "Apply",
         photoCountLabel = { count -> "Added photos: $count" }
     ),
-    reader = ReaderStringsData(
+    readerGroup = ReaderStringsData(
         creatingAudiobook = "Creating Audiobook...",
         processingPageProgress = { cur, tot -> "Processing page $cur of $tot" },
         exportingAudioProgress = { cur, tot -> "Exporting audio: page $cur of $tot" },
@@ -1061,7 +1061,7 @@ private fun buildEnglishAppStrings(): AppStrings = AppStrings(
         ttsUnavailableMsg = "Text-to-speech engine is unavailable or not ready for this language.",
         recordingFailedShort = "Recording was too short or failed to capture audio."
     ),
-    tools = ToolsStringsData(
+    toolsGroup = ToolsStringsData(
         share = "Share",
         download = "Download to Downloads folder",
         formatZip = "Backup ZIP (includes notes, bookmarks & skip text)",
@@ -1130,7 +1130,7 @@ private fun buildEnglishAppStrings(): AppStrings = AppStrings(
         skipTextEmpty = "No skip text rules yet.",
         confirmDeleteSkip = "Delete this skip rule?"
     ),
-    tts = TtsVoiceStringsData(
+    ttsGroup = TtsVoiceStringsData(
         configuredLanguagesHeader = "Configured & Library Languages",
         resetLanguageVoice = "Reset Default",
         systemDefaultBadge = "System Default",
