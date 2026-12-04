@@ -6,8 +6,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.lang.reflect.Modifier
-import java.net.JarURLConnection
-import java.net.URI
 import java.util.jar.JarFile
 
 class AppStringsTest {
@@ -47,8 +45,11 @@ class AppStringsTest {
     @Test
     fun compiledClasses_stayWellUnderDexArgumentRegisterLimit() {
         val loader = AppStrings::class.java.classLoader ?: error("Missing class loader")
-        val roots = loader.getResources("com/instareader/next").toList()
-        assertTrue("Expected compiled classes on test classpath", roots.isNotEmpty())
+        val codeLocations = listOfNotNull(
+            AppStrings::class.java.protectionDomain?.codeSource?.location,
+            AppStringsTest::class.java.protectionDomain?.codeSource?.location
+        ).distinct()
+        assertTrue("Expected compiled code locations", codeLocations.isNotEmpty())
 
         var inspectedClasses = 0
         var maxRegisterWords = 0
@@ -78,41 +79,38 @@ class AppStringsTest {
             }
         }
 
-        for (url in roots) {
-            when (url.protocol) {
-                "file" -> {
-                    val rootDir = File(URI(url.toString()))
-                    val classesRoot = rootDir.parentFile?.parentFile?.parentFile ?: continue
-                    if (!rootDir.isDirectory) continue
-                    rootDir.walkTopDown()
-                        .filter { it.isFile && it.extension == "class" }
-                        .forEach { classFile ->
-                            val rel = classFile.relativeTo(classesRoot).path.removeSuffix(".class")
-                            inspectClass(rel.replace(File.separatorChar, '.'))
-                        }
-                }
-                "jar" -> {
-                    val conn = url.openConnection() as? JarURLConnection ?: continue
-                    val jarFile = File(conn.jarFileURL.toURI())
-                    if (!jarFile.isFile) continue
-                    JarFile(jarFile).use { jar ->
-                        val entries = jar.entries()
-                        while (entries.hasMoreElements()) {
-                            val entry = entries.nextElement()
-                            val name = entry.name
-                            if (!entry.isDirectory &&
-                                name.startsWith("com/instareader/next/") &&
-                                name.endsWith(".class")
-                            ) {
-                                inspectClass(name.removeSuffix(".class").replace('/', '.'))
-                            }
+        for (location in codeLocations) {
+            val file = runCatching { File(location.toURI()) }.getOrNull() ?: continue
+            if (file.isDirectory) {
+                val pkgDir = File(file, "com/instareader/next")
+                if (!pkgDir.isDirectory) continue
+                pkgDir.walkTopDown()
+                    .filter { it.isFile && it.extension == "class" }
+                    .forEach { classFile ->
+                        val rel = classFile.relativeTo(file).path.removeSuffix(".class")
+                        inspectClass(rel.replace(File.separatorChar, '.'))
+                    }
+            } else if (file.isFile && file.extension.equals("jar", ignoreCase = true)) {
+                JarFile(file).use { jar ->
+                    val entries = jar.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        val name = entry.name
+                        if (!entry.isDirectory &&
+                            name.startsWith("com/instareader/next/") &&
+                            name.endsWith(".class")
+                        ) {
+                            inspectClass(name.removeSuffix(".class").replace('/', '.'))
                         }
                     }
                 }
             }
         }
 
-        assertTrue("Expected >= 40 compiled classes, found $inspectedClasses", inspectedClasses >= 40)
+        assertTrue(
+            "Expected >= 40 compiled classes from $codeLocations, found $inspectedClasses",
+            inspectedClasses >= 40
+        )
         assertTrue(
             "Found methods/constructors near DEX 255-register limit (max seen $maxRegisterWords across $inspectedClasses classes): $offenders",
             offenders.isEmpty()
